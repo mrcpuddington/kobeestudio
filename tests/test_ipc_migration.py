@@ -1211,6 +1211,46 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual(4, len(footprint.definition.items))
         self.assertEqual(METADATA_FIELD_NAME, footprint.definition.items[-1].name)
 
+    def test_ipc_entrypoint_appends_base_site_packages_when_wx_missing_in_venv(self):
+        import builtins
+        import sys
+        import types
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("test_kobee_ipc_mod", ROOT / "ipc_plugin/kobeestudio_ipc.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fake_wx = types.ModuleType("wx")
+        real_import = builtins.__import__
+        attempts = []
+
+        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "wx":
+                attempts.append(list(sys.path))
+                if "/fake/dist-packages" not in sys.path:
+                    raise ModuleNotFoundError("No module named 'wx'", name="wx")
+                return fake_wx
+            return real_import(name, globals, locals, fromlist, level)
+
+        saved_path = list(sys.path)
+        saved_wx = sys.modules.pop("wx", None)
+        try:
+            with (
+                mock.patch.object(sys, "prefix", "/tmp/kobee-venv"),
+                mock.patch.object(sys, "base_prefix", "/usr"),
+                mock.patch.object(module, "_base_site_packages", return_value=["/fake/dist-packages"]),
+                mock.patch.object(builtins, "__import__", side_effect=fake_import),
+            ):
+                loaded = module._ensure_wx()
+                self.assertIs(fake_wx, loaded)
+                self.assertEqual(2, len(attempts))
+                self.assertEqual("/fake/dist-packages", sys.path[-1])
+        finally:
+            sys.path[:] = saved_path
+            if saved_wx is not None:
+                sys.modules["wx"] = saved_wx
+
 
 if __name__ == "__main__":
     unittest.main()

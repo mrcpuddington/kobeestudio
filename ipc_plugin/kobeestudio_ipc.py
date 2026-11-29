@@ -7,7 +7,11 @@ environment and provides KICAD_API_SOCKET and KICAD_API_TOKEN.
 from __future__ import annotations
 
 import os
+import shutil
+import site
+import subprocess
 import sys
+import sysconfig
 import traceback
 from pathlib import Path
 
@@ -17,8 +21,99 @@ SOURCE_ROOT = PLUGIN_ROOT.parent
 if (SOURCE_ROOT / "kobeestudio").is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-import wx
 
+def _base_site_packages() -> list[str]:
+    """Return candidate base-interpreter site/dist-packages paths outside a venv."""
+    candidates: list[str] = []
+    prefixes = [prefix for prefix in dict.fromkeys((sys.base_prefix, sys.base_exec_prefix)) if prefix]
+    if hasattr(site, "getsitepackages"):
+        try:
+            candidates.extend(site.getsitepackages(prefixes))
+        except Exception:
+            pass
+    for prefix in prefixes:
+        for scheme_key in ("platlib", "purelib"):
+            try:
+                path = sysconfig.get_path(scheme_key, vars={"base": prefix, "platbase": prefix})
+            except Exception:
+                path = None
+            if path:
+                candidates.append(path)
+    if sys.platform.startswith("linux"):
+        major_minor = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        candidates.extend(
+            [
+                "/usr/lib/python3/dist-packages",
+                "/usr/local/lib/python3/dist-packages",
+                f"/usr/lib/{major_minor}/site-packages",
+                f"/usr/lib64/{major_minor}/site-packages",
+            ]
+        )
+    seen = set(sys.path)
+    result: list[str] = []
+    for candidate in candidates:
+        if candidate and candidate not in seen and os.path.isdir(candidate):
+            seen.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def _report_missing_wx(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror("Kobee Studio IPC", message)
+        root.destroy()
+        return
+    except Exception:
+        pass
+    for cmd in (
+        ["zenity", "--error", "--title=Kobee Studio IPC", "--text=" + message],
+        ["kdialog", "--error", message, "--title", "Kobee Studio IPC"],
+    ):
+        exe = shutil.which(cmd[0])
+        if exe:
+            try:
+                subprocess.run([exe, *cmd[1:]], check=False)
+                return
+            except Exception:
+                pass
+
+
+def _ensure_wx():
+    """Import wx, falling back to base-interpreter packages when KiCad's venv omits them."""
+    try:
+        import wx as wx_mod
+        return wx_mod
+    except ModuleNotFoundError as original_error:
+        if sys.prefix != sys.base_prefix:
+            # Append (never prepend) so venv-installed packages like kicad-python keep priority.
+            for path in _base_site_packages():
+                sys.path.append(path)
+            try:
+                import wx as wx_mod
+                return wx_mod
+            except ModuleNotFoundError:
+                pass
+        hint = (
+            "Kobee Studio requires wxPython (on Debian/Ubuntu: install python3-wxgtk4.0 "
+            "and recreate the plugin Python environment if needed)."
+            if sys.platform.startswith("linux")
+            else "Kobee Studio requires wxPython in KiCad's Python environment."
+        )
+        _report_missing_wx(f"Kobee Studio could not load wxPython: {original_error}\n\n{hint}")
+        raise
+
+
+wx = _ensure_wx()
+
+from kobeestudio.core.data_paths import user_config_root
 from kobeestudio.core.legacy_adapter import build_footprint_payload
 from kobeestudio.core.text_geometry import TextGeometry
 from kobeestudio.integration.ipc_artwork import IpcArtworkPlacement
@@ -66,7 +161,7 @@ def main(startup_action=None) -> int:
     session = None
     singleton = None
     try:
-        config_dir = Path(wx.StandardPaths.Get().GetUserConfigDir()) / "kobee-studio"
+        config_dir = user_config_root(wx_config_dir=wx.StandardPaths.Get().GetUserConfigDir())
         config_dir.mkdir(parents=True, exist_ok=True)
         singleton = StudioWindowSingleton(config_dir)
         if not singleton.acquire_or_activate():

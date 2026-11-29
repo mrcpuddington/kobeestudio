@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kobeestudio.core.app_preferences import AppPreferences, AppPreferencesStore
-from kobeestudio.core.data_paths import project_data_root, user_data_root
+from kobeestudio.core.data_paths import project_data_root, user_config_root, user_data_root
 from kobeestudio.core.data_health import backup_data_issues, scan_user_data
 from kobeestudio.core.library_archive import export_library, import_library, reset_library, restore_library
 from kobeestudio.core.measurement_units import (
@@ -35,6 +35,18 @@ class DataPathTests(unittest.TestCase):
         self.assertEqual(
             Path("/projects/board/.kobeestudio"),
             project_data_root("/projects/board/design.kicad_pcb"),
+        )
+        self.assertEqual(
+            Path("/home/test/.config/kobee-studio"),
+            user_config_root("linux", {}, Path("/home/test"), wx_config_dir="/home/test"),
+        )
+        self.assertEqual(
+            Path("/xdg/cfg/kobee-studio"),
+            user_config_root("linux", {"XDG_CONFIG_HOME": "/xdg/cfg"}, Path("/home/test")),
+        )
+        self.assertEqual(
+            Path("/Users/test/Library/Preferences/kobee-studio"),
+            user_config_root("darwin", {}, Path("/Users/test"), wx_config_dir="/Users/test/Library/Preferences"),
         )
 
 
