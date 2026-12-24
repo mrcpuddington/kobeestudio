@@ -97,7 +97,11 @@ from .themed_controls import (
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
     ThemedTextButton,
+    ThemedTextField,
     bind_click,
+    buffered_paint_dc,
+    set_wrapped_label,
+    shows_enabled,
 )
 from .main_dialog import (
     CAP_LABELS,
@@ -328,7 +332,7 @@ class BrandedHeader(wx.Panel):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         rect = self.GetClientRect()
         dark = is_dark_mode(wx)
         warm = wx.Colour(48, 42, 28) if dark else wx.Colour(247, 243, 232)
@@ -391,7 +395,7 @@ class KobeeTab(wx.Control):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         background = self.GetParent().GetBackgroundColour()
         dc.SetBackground(wx.Brush(background))
         dc.Clear()
@@ -436,6 +440,19 @@ class KobeeTab(wx.Control):
             for row in range(2):
                 for column in range(2):
                     dc.DrawRectangle(x + column * 7, y + row * 7, 5, 5)
+        elif self.icon == "graphics":
+            dc.DrawRoundedRectangle(x, y + 1, 15, 12, 2)
+            dc.DrawCircle(x + 4, y + 5, 1)
+            dc.DrawLines(((x + 2, y + 11), (x + 6, y + 7), (x + 8, y + 9), (x + 10, y + 6), (x + 13, y + 11)))
+        elif self.icon == "board_tools":
+            dc.DrawRectangle(x + 3, y + 2, 9, 10)
+            for offset in (4, 7, 10):
+                dc.DrawLine(x, y + offset - 1, x + 3, y + offset - 1)
+                dc.DrawLine(x + 12, y + offset - 1, x + 15, y + offset - 1)
+        elif self.icon == "project_data":
+            dc.DrawRectangle(x + 2, y, 11, 14)
+            for offset in (3, 6, 9):
+                dc.DrawLine(x + 4, y + offset, x + 11, y + offset)
 
 
 class KobeeAction(wx.Control):
@@ -500,13 +517,14 @@ class KobeeAction(wx.Control):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         background = self.GetParent().GetBackgroundColour()
         dc.SetBackground(wx.Brush(background))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)
         fill = ACCENT if self.primary else palette["active"]
-        if not self.IsEnabled():
+        enabled = shows_enabled(self)
+        if not enabled:
             fill = palette["subnav"]
         elif self.hovered and self.primary:
             fill = wx.Colour(246, 189, 32)
@@ -514,7 +532,7 @@ class KobeeAction(wx.Control):
         dc.SetBrush(wx.Brush(fill))
         dc.DrawRoundedRectangle(rect, 9)
         dc.SetFont(self.GetFont().Bold())
-        dc.SetTextForeground(palette["muted"] if not self.IsEnabled() else ACCENT_TEXT if self.primary else palette["text"])
+        dc.SetTextForeground(palette["muted"] if not enabled else ACCENT_TEXT if self.primary else palette["text"])
         dc.DrawLabel(self.GetLabel(), self.GetClientRect(), wx.ALIGN_CENTER)
         if self.HasFocus():
             dc.SetPen(wx.Pen(palette["text"], 1, wx.PENSTYLE_SHORT_DASH))
@@ -550,7 +568,7 @@ class SettingsCard(wx.Panel):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         dc.SetPen(wx.Pen(palette["border"]))
@@ -624,7 +642,7 @@ class RoundedTextField(wx.Panel):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         dc.SetPen(wx.Pen(palette["border"]))
@@ -684,7 +702,7 @@ class SegmentedChoice(wx.Control):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         background = self.GetParent().GetBackgroundColour()
         dc.SetBackground(wx.Brush(background))
         dc.Clear()
@@ -827,7 +845,7 @@ class PickerButton(wx.Control):
 
     def _on_paint(self, event):
         palette = _palette()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         background = self.GetParent().GetBackgroundColour()
         dc.SetBackground(wx.Brush(background))
         dc.Clear()
@@ -892,7 +910,9 @@ class ProfileRecallDialog(wx.Dialog):
         helper.Wrap(440)
         root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
         row = wx.BoxSizer(wx.HORIZONTAL)
-        row.Add(wx.StaticText(self, label="Profile"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        choice_label = wx.StaticText(self, label="Profile")
+        choice_label.SetForegroundColour(palette["text"])
+        row.Add(choice_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
         self._profile_ids = ("",) + tuple(profile.profile_id for profile in self._profiles)
         self.choice = ThemedChoice(
             self,
@@ -915,6 +935,15 @@ class ProfileRecallDialog(wx.Dialog):
         best_size = self.GetSize()
         self.SetMinSize(wx.Size(max(470, best_size.width), best_size.height))
         self.SetSize(wx.Size(max(500, best_size.width), best_size.height))
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
+
+    def _on_char_hook(self, event):
+        # The painted Cancel action is not a native button, so wx cannot map
+        # Escape to it.
+        if event.GetKeyCode() == wx.WXK_ESCAPE:
+            self.EndModal(wx.ID_CANCEL)
+        else:
+            event.Skip()
 
     def _apply(self):
         index = self.choice.GetSelection()
@@ -1153,7 +1182,7 @@ class PreviewCanvas(wx.Panel):
             self._cache = ((), (), ())
 
     def _on_paint(self, event):
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         palette = _palette()
         background = palette["controls"]
         dc.SetBackground(wx.Brush(background))
@@ -1261,9 +1290,10 @@ class FlowText(wx.StaticText):
             width -= self._beside.GetSize().width + 8
         self._flowing = True
         try:
-            super().SetLabel(self.text)
             if width >= 80:
-                self.Wrap(width)
+                set_wrapped_label(self, self.text, width)
+            else:
+                super().SetLabel(self.text)
         finally:
             self._flowing = False
         self.InvalidateBestSize()
@@ -2489,7 +2519,7 @@ class ToolPage(wx.Panel):
             source.Add(self.graphic_source_status, 0, wx.EXPAND | wx.BOTTOM, 10)
             source.Add(wx.StaticText(self._active_parent, label="Reusable graphics"), 0, wx.BOTTOM, 4)
             grid = self._grid(source)
-            search = self._add(grid, "GraphicSearchCtrl", "Search", wx.SearchCtrl(self._active_parent, style=wx.TE_PROCESS_ENTER))
+            search = self._add(grid, "GraphicSearchCtrl", "Search", ThemedTextField(self._active_parent))
             search.SetDescriptiveText("Name, category, or scope")
             choices = tuple("{}  ·  {}".format(item.name, item.scope) for item in self._graphic_visible_assets) or ("No reusable graphics",)
             asset_choice = self._add(grid, "GraphicAssetChoice", "Graphic", self.choice(choices, choices[0]))
@@ -4608,6 +4638,8 @@ class StudioEditorDialog(AsyncDialog):
             "Ctrl/Shift + Enter places artwork"
         )
         self.Layout()
+        # Clear what a hidden preview leaves in the margin beside the page.
+        self.Refresh()
         self._selection_fingerprint = None
         if tool == "Designators":
             self.prepare_designators()
@@ -5184,11 +5216,10 @@ class StudioEditorDialog(AsyncDialog):
             self.preview._anchor = self.artwork.document.origin if "PlacementAnchorChoice" in settings else None
             graphic = next((item for item in self.artwork.document.objects if isinstance(item, GraphicObject)), None)
             self.preview.set_transform_handler(graphic, self._on_graphic_transform) if graphic is not None else self.preview.set_transform_handler()
-            self.preview_error.SetLabel(
+            self._set_preview_message(
                 self._variable_warning(str(settings.get("VariableTemplateText", "")))
                 if self._tool == "Variables" else ""
             )
-            self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
             self.place_button.Enable()
         except ValueError as error:
             self._show_preview_error(error)
@@ -5210,8 +5241,7 @@ class StudioEditorDialog(AsyncDialog):
         self._clear_artwork()
         self.preview.set_artwork((), (), (), self.output_layer)
         self.preview.set_transform_handler()
-        self.preview_error.SetLabel(message)
-        self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
+        self._set_preview_message(message)
         self.place_button.Disable()
         self.place_button.Refresh(False)
         side = "Bottom side · front-view mirror" if is_bottom(self.output_layer) else "Front side"
@@ -5233,8 +5263,10 @@ class StudioEditorDialog(AsyncDialog):
             self.guide_polys,
             self.output_layer,
         )
-        self.preview_error.SetLabel(self.error)
-        self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
+        self._set_preview_message(self.error)
+
+    def _set_preview_message(self, message):
+        set_wrapped_label(self.preview_error, message, max(240, self.preview.GetClientSize().width))
 
     def OnOkClick(self, event):
         if self._family == "project_data":

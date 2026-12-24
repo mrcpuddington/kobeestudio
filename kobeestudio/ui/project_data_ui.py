@@ -22,7 +22,7 @@ from ..core.project_data import (
     generated_variables,
     merge_kicad_variables,
 )
-from .themed_controls import ThemedActionButton, ThemedChoice, ThemedListBox
+from .themed_controls import FieldFocusScroll, ThemedActionButton, ThemedChoice, ThemedListBox
 from .theme import apply_native_theme, is_dark_mode
 
 
@@ -116,7 +116,7 @@ class FieldDefinitionDialog(wx.Dialog):
         )
 
 
-class ProjectDataPage(wx.ScrolledWindow):
+class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
     """A non-artwork main page backed by the Project Data core model."""
 
     family = "project_data"
@@ -484,7 +484,7 @@ class ProjectDataPage(wx.ScrolledWindow):
             chooser.Destroy()
 
 
-class ProjectDataSettingsPage(wx.ScrolledWindow):
+class ProjectDataSettingsPage(FieldFocusScroll, wx.ScrolledWindow):
     """Global catalog and visibility controls embedded in Settings."""
 
     def __init__(self, parent, catalog_store):

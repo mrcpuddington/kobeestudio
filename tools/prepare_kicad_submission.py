@@ -131,13 +131,13 @@ def main(argv=None):
         destination = args.output / "packages" / IDENTIFIER
         destination.mkdir(parents=True, exist_ok=True)
         rendered = json.dumps(metadata, indent=2, ensure_ascii=False) + "\n"
-        (destination / "metadata.json").write_text(rendered, encoding="utf-8")
+        (destination / "metadata.json").write_bytes(rendered.encode("utf-8"))
         (args.output / "upstream-metadata.json").write_bytes(upstream_bytes)
         relative = "packages/" + IDENTIFIER + "/metadata.json"
         patch_text = "".join(difflib.unified_diff(
             upstream_bytes.decode("utf-8").splitlines(keepends=True), rendered.splitlines(keepends=True),
             fromfile="a/" + relative, tofile="b/" + relative))
-        (args.output / "metadata.patch").write_text(patch_text, encoding="utf-8")
+        (args.output / "metadata.patch").write_bytes(patch_text.encode("utf-8"))
         readiness = {
             "version": version["version"], "status": version["status"],
             "release_tag": args.release_tag, "artifact": version,

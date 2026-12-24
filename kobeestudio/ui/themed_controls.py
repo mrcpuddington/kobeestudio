@@ -43,6 +43,90 @@ def bind_click(control, handler, deferred=False):
     control.Bind(wx.EVT_LEFT_UP, on_up)
 
 
+class _WindowBufferDC(wx.MemoryDC):
+    """Off-screen painting that keeps the display scaling of its window.
+
+    ``wx.AutoBufferedPaintDC`` paints into a bitmap made for the screen, which
+    Windows then stretches on a scaled display. A bitmap made for the window
+    itself is drawn at the real size. The result is copied to the window when
+    the DC is released, at the end of the paint handler.
+    """
+
+    def __init__(self, window):
+        self._window_dc = wx.PaintDC(window)
+        super().__init__(self._window_dc)
+        width, height = window.GetClientSize()
+        self._extent = (max(1, width), max(1, height))
+        bitmap = wx.Bitmap()
+        bitmap.Create(*self._extent, self._window_dc)
+        self.SelectObject(bitmap)
+        self.SetFont(window.GetFont())
+        self.SetTextForeground(window.GetForegroundColour())
+        self.SetTextBackground(window.GetBackgroundColour())
+
+    def __del__(self):
+        # A handler may leave its own origin, scale or clipping behind. The copy
+        # must still take the whole bitmap.
+        self.DestroyClippingRegion()
+        self.SetUserScale(1, 1)
+        self.SetLogicalOrigin(0, 0)
+        self.SetDeviceOrigin(0, 0)
+        self._window_dc.Blit(0, 0, *self._extent, self, 0, 0)
+        self.SelectObject(wx.NullBitmap)
+
+
+def buffered_paint_dc(window):
+    """Return a flicker-free DC for use inside an EVT_PAINT handler."""
+    if wx.Platform == "__WXMSW__":
+        return _WindowBufferDC(window)
+    return wx.AutoBufferedPaintDC(window)
+
+
+def shows_enabled(control):
+    """Whether to paint ``control`` as enabled.
+
+    Windows disables a whole window while a message or dialog is open in front
+    of it, and does not repaint its children afterwards. Using ``IsEnabled``
+    to choose colours would leave the button that opened the dialog grey.
+    """
+    while control is not None and not control.IsTopLevel():
+        if not control.IsThisEnabled():
+            return False
+        control = control.GetParent()
+    return True
+
+
+def set_wrapped_label(control, text, width):
+    """Set ``text`` on a StaticText, wrapped to ``width`` pixels.
+
+    ``wx.StaticText.Wrap`` ignores a repeated width, so changing the text and
+    wrapping again leaves one long line that is cut off.
+    """
+    lines = []
+    for paragraph in str(text).split("\n"):
+        line = None
+        for word in paragraph.split(" "):
+            candidate = word if line is None else line + " " + word
+            if line is not None and control.GetTextExtent(candidate).width > width:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        lines.append(line or "")
+    control.SetLabel("\n".join(lines))
+
+
+class FieldFocusScroll:
+    """Mixin for scrolling pages that group their fields in static boxes.
+
+    Focusing a field also reports focus for the box around it. Scrolling to
+    the box would move the field away from the pointer on every click.
+    """
+
+    def ShouldScrollToChildOnFocus(self, child):
+        return not isinstance(child, wx.StaticBox)
+
+
 def _colours():
     dark = is_dark_mode(wx)
     values = {
@@ -190,15 +274,15 @@ class ThemedChoice(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)
-        fill = colours["hover"] if self._hovered and self.IsEnabled() else colours["field"]
+        fill = colours["hover"] if self._hovered and shows_enabled(self) else colours["field"]
         dc.SetPen(wx.Pen(colours["border"]))
         dc.SetBrush(wx.Brush(fill))
         dc.DrawRoundedRectangle(rect, 5)
-        dc.SetTextForeground(colours["text"] if self.IsEnabled() else colours["muted"])
+        dc.SetTextForeground(colours["text"] if shows_enabled(self) else colours["muted"])
         dc.DrawLabel(
             self.GetStringSelection(),
             wx.Rect(rect.x + 8, rect.y, max(1, rect.width - 28), rect.height),
@@ -351,7 +435,7 @@ class ThemedSpinCtrlDouble(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)
@@ -437,7 +521,7 @@ class ThemedTextField(wx.Panel):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         dc.SetPen(wx.Pen(colours["border"]))
@@ -505,11 +589,11 @@ class ThemedActionButton(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)
-        enabled = self.IsEnabled()
+        enabled = shows_enabled(self)
         fill = colours["accent"] if self.primary and enabled else colours["field"]
         if self.hovered and enabled:
             fill = wx.Colour(246, 189, 32) if self.primary else colours["hover"]
@@ -655,7 +739,7 @@ class ThemedListBox(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)
@@ -756,7 +840,7 @@ class ThemedCheckBox(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         box = wx.Rect(1, max(1, (self.GetClientSize().height - 16) // 2), 16, 16)
@@ -767,7 +851,7 @@ class ThemedCheckBox(wx.Control):
             dc.SetPen(wx.Pen(colours["accent_text"], 2))
             dc.DrawLine(box.x + 3, box.y + 8, box.x + 7, box.y + 12)
             dc.DrawLine(box.x + 7, box.y + 12, box.x + 14, box.y + 4)
-        dc.SetTextForeground(colours["text"] if self.IsEnabled() else colours["muted"])
+        dc.SetTextForeground(colours["text"] if shows_enabled(self) else colours["muted"])
         dc.DrawLabel(self.GetLabel(), wx.Rect(23, 0, max(1, self.GetClientSize().width - 23), self.GetClientSize().height), wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
 
 
@@ -798,7 +882,7 @@ class ThemedTextButton(wx.Control):
 
     def _on_paint(self, event):
         colours = _colours()
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         rect = self.GetClientRect().Deflate(1)

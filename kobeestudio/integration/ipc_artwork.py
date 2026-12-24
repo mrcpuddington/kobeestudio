@@ -613,11 +613,8 @@ class IpcArtworkPlacement:
         """Attach a committed footprint after the plugin modal has closed."""
         if self._find_board_item(placed.id) is None:
             return
-        try:
-            self.session.board.add_to_selection(placed)
-        except Exception:
-            # Selection is convenience only; placement has already succeeded.
-            pass
+        # KiCad selects what it moves. Selecting the footprint here as well
+        # makes the first click drop it and pick it up again.
         self.session.board.interactive_move(placed.id)
 
     def _find_board_item(self, item_id):

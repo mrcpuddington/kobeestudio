@@ -156,7 +156,7 @@ class SettingsProfileStoreTests(unittest.TestCase):
             store = SettingsProfileStore(Path(directory))
             profile = store.save("labels", "Default", {"padding": 0.3})
             path = Path(directory) / "profiles" / "v1" / "labels" / "items" / (profile.profile_id + ".json")
-            self.assertEqual(1, json.loads(path.read_text())["schema_version"])
+            self.assertEqual(1, json.loads(path.read_text(encoding="utf-8"))["schema_version"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 store.save("labels", "default", {})
             store.save("pin_headers", "Default", {})
@@ -167,7 +167,7 @@ class SettingsProfileStoreTests(unittest.TestCase):
             valid = store.save("labels", "Valid", {"HeightCtrl": 1.2})
             item_root = Path(directory) / "profiles" / "v1" / "labels" / "items"
             (item_root / "broken.json").write_text("not json", encoding="utf-8")
-            payload = json.loads((item_root / (valid.profile_id + ".json")).read_text())
+            payload = json.loads((item_root / (valid.profile_id + ".json")).read_text(encoding="utf-8"))
             payload["module"] = "pin_headers"
             (item_root / "00000000-0000-0000-0000-000000000000.json").write_text(
                 json.dumps(payload), encoding="utf-8"

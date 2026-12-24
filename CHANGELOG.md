@@ -45,6 +45,20 @@
   geometry changes. Thanks to Lucas Pfennig (@mrred2k) for diagnosing the failure,
   contributing the fix and testing Undo on Windows.
   [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
+- Windows: opening Settings a second time no longer freezes Kobee Studio.
+- Windows: Kobee Studio opens again after it was closed by force or crashed.
+- Windows: text is drawn sharply when display scaling is above 100%.
+- The Settings window fits the screen, so its buttons stay visible at 150%
+  display scaling.
+- New artwork drops with one click instead of picking itself up again.
+- Clicking a field in Project Data no longer scrolls the page away from it.
+- Hints and preview messages stay wrapped after the page changes, and the Add
+  component preset window shows its values in full.
+- Buttons no longer stay grey after the window they opened is closed.
+- In the dark theme, search hints and the Load profile label are readable.
+  Escape closes the Load profile window.
+- An SVG with an incomplete path now shows a message, and an empty backup is
+  explained in plain words.
 
 ## 1.5.20 - 2026-11-07
 

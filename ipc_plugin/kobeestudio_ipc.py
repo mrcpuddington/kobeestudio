@@ -136,6 +136,7 @@ from kobeestudio.integration.ipc_session import IpcSession, unique_client_name
 from kobeestudio.integration.platform_branding import (
     activate_application,
     configure_application_branding,
+    configure_display_scaling,
     configure_process_identity,
     configure_window_branding,
 )
@@ -170,7 +171,11 @@ def _trace(message: str) -> None:
 def main(startup_action=None) -> int:
     """Open the existing editor and place its artwork through KiCad IPC."""
     configure_process_identity()
+    configure_display_scaling()
     app = wx.App(False)
+    # KiCad does not read this process's error output while it runs. Enough wx
+    # debug messages would fill the pipe and freeze the editor.
+    wx.Log.SetLogLevel(wx.LOG_Info)
     _trace("wx app created")
     configure_application_branding(app, BRAND_ICON)
     session = None

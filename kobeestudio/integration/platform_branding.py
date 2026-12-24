@@ -36,6 +36,33 @@ def configure_process_identity(
         return False
 
 
+def configure_display_scaling(
+    platform_name: Optional[str] = None,
+    user32: Optional[Any] = None,
+) -> bool:
+    """Keep text sharp when Windows scales the display above 100%.
+
+    KiCad's Python does not declare any scaling support, so Windows would
+    enlarge a picture of the finished window. The GDI-scaled mode draws text
+    and lines again at the real size while the layout keeps its 96 DPI units.
+    It must be chosen before the process creates a window.
+    """
+    platform_name = platform_name or sys.platform
+    if not platform_name.startswith("win"):
+        return False
+
+    unaware_gdi_scaled = ctypes.c_void_p(-5)
+    try:
+        user32 = user32 or ctypes.windll.user32
+        setter = user32.SetProcessDpiAwarenessContext
+        if hasattr(setter, "argtypes"):
+            setter.argtypes = [ctypes.c_void_p]
+            setter.restype = ctypes.c_int
+        return bool(setter(unaware_gdi_scaled))
+    except (AttributeError, OSError):
+        return False
+
+
 def configure_application_branding(
     app: Any,
     icon_path: Path,

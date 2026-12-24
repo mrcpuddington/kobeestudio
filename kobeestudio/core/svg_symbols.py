@@ -557,7 +557,10 @@ def svg_polygons_from_root(root: ET.Element, allow_strokes: bool = False) -> Tup
         for child in element:
             visit(child, matrix, fill, from_reference)
 
-    visit(root, _IDENTITY, "black")
+    try:
+        visit(root, _IDENTITY, "black")
+    except IndexError as error:
+        raise ValueError("SVG contains an incomplete path or shape") from error
     if not polygons:
         raise ValueError("SVG symbol contains no supported filled geometry")
     return tuple(polygons)

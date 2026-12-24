@@ -21,6 +21,13 @@ def _allowed(relative: str) -> bool:
     return relative == "preferences.json" or relative.startswith(_ALLOWED_PREFIXES)
 
 
+def _open_archive(source: Path) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(str(source), "r")
+    except zipfile.BadZipFile as error:
+        raise ValueError("This file is empty, damaged or not a Kobee Studio backup.") from error
+
+
 def _validated_members(archive: zipfile.ZipFile):
     """Validate archive bounds before extracting a single byte."""
     infos = archive.infolist()
@@ -98,7 +105,7 @@ def export_library(source_root: Path, destination: Path) -> int:
 def import_library(source: Path, destination_root: Path) -> int:
     """Merge an exported library without overwriting existing local files."""
     source, destination_root = Path(source), Path(destination_root)
-    with zipfile.ZipFile(str(source), "r") as archive:
+    with _open_archive(source) as archive:
         safe = _validated_members(archive)
         copied = 0
         for info, relative in safe:
@@ -120,7 +127,7 @@ def restore_library(source: Path, destination_root: Path) -> int:
     """
     source, destination_root = Path(source), Path(destination_root)
     destination_root.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(str(source), "r") as archive:
+    with _open_archive(source) as archive:
         safe = _validated_members(archive)
         staging = Path(tempfile.mkdtemp(prefix=".library-restore-", dir=str(destination_root.parent)))
         backup = destination_root.parent / ".library-backup-{}".format(uuid.uuid4())

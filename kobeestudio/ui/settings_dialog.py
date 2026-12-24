@@ -30,12 +30,16 @@ from ..version import __version__
 from .theme import apply_native_theme, is_dark_mode
 from .async_dialog import AsyncDialog
 from .themed_controls import (
+    FieldFocusScroll,
     ThemedActionButton,
     ThemedCheckBox,
     ThemedChoice,
     ThemedListBox,
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
+    ThemedTextField,
+    buffered_paint_dc,
+    set_wrapped_label,
 )
 from .project_data_ui import ProjectDataSettingsPage
 
@@ -85,7 +89,7 @@ class FontPreviewPanel(wx.Panel):
         self.Refresh(False)
 
     def _on_paint(self, event):
-        dc = wx.AutoBufferedPaintDC(self)
+        dc = buffered_paint_dc(self)
         dark = is_dark_mode(wx)
         background = wx.Colour(39, 37, 34) if dark else wx.Colour(255, 255, 253)
         foreground = wx.Colour(245, 242, 236) if dark else wx.Colour(34, 33, 30)
@@ -120,7 +124,7 @@ class FontPreviewPanel(wx.Panel):
                 dc.DrawLines(tuple(device(point) for point in stroke.points))
 
 
-class SettingsPage(wx.ScrolledWindow):
+class SettingsPage(FieldFocusScroll, wx.ScrolledWindow):
     """Keep every settings action reachable on compact laptop displays."""
 
     def __init__(self, parent):
@@ -229,7 +233,8 @@ class ComponentPresetDetailsDialog(wx.Dialog):
         for label, control in (("Name", self.name), ("Width (mm)", self.width), ("Height (mm)", self.height), ("Cutout", self.shape), ("Radius (mm)", self.radius)):
             grid.Add(wx.StaticText(self, label=label), 0, wx.ALIGN_CENTER_VERTICAL); grid.Add(control, 1, wx.EXPAND)
         root.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        self.SetSizerAndFit(root); self.SetMinSize(wx.Size(460, -1))
+        root.SetMinSize(wx.Size(440, -1))
+        self.SetSizerAndFit(root)
 
     def values(self):
         shape = {"Rectangle":"rectangle", "Rounded rectangle":"rounded_rectangle", "Pill":"pill", "Tactile switch":"tactile_switch"}[self.shape.GetStringSelection()]
@@ -276,7 +281,7 @@ class PngTraceDialog(AsyncDialog):
 
         preview_panel = wx.Panel(self)
         preview_sizer = wx.StaticBoxSizer(wx.VERTICAL, preview_panel, "Trace preview")
-        self.preview = wx.StaticBitmap(preview_panel)
+        self.preview = wx.StaticBitmap(preview_sizer.GetStaticBox())
         self.preview.SetMinSize(wx.Size(380, 380))
         preview_sizer.Add(self.preview, 1, wx.EXPAND | wx.ALL, 8)
         preview_panel.SetSizer(preview_sizer)
@@ -309,11 +314,12 @@ class PngTraceDialog(AsyncDialog):
         button = self.FindWindow(wx.ID_OK)
         if button is not None: button.Disable()
         printable = "light source pixels" if self.invert.GetValue() else "dark source pixels"
-        self.legend.SetLabel(
+        set_wrapped_label(
+            self.legend,
             "Preview key: black = printable PCB artwork; white = relief (nothing is placed). "
-            "This trace currently uses {}.".format(printable)
+            "This trace currently uses {}.".format(printable),
+            360,
         )
-        self.legend.Wrap(360)
         self.legend.GetParent().Layout()
         self.status.SetLabel("Tracing preview…")
         self._preview_timer.StartOnce(120)
@@ -393,11 +399,14 @@ class SettingsDialog(AsyncDialog):
         system_font_paths=None,
         initial_page: int = 0,
     ):
+        # Display scaling leaves less room, and the buttons at the bottom must
+        # not end up behind the taskbar.
+        display = wx.GetClientDisplayRect()
         super().__init__(
             parent,
             title="Kobee Studio Settings",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
-            size=wx.Size(980, 700),
+            size=wx.Size(min(980, display.width - 50), min(700, display.height - 50)),
         )
         self.preferences_store = preferences_store
         self.profile_store = profile_store
@@ -720,39 +729,41 @@ class SettingsDialog(AsyncDialog):
         self._font_columns = columns
         self.fonts_page.Bind(wx.EVT_SIZE, self._on_fonts_page_size)
         available_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Find fonts")
+        box = available_box.GetStaticBox()
         source_row = wx.BoxSizer(wx.HORIZONTAL)
-        source_row.Add(wx.StaticText(self.fonts_page, label="Source"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_source_choice = ThemedChoice(self.fonts_page, choices=("Google Fonts", "System fonts"))
+        source_row.Add(wx.StaticText(box, label="Source"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.font_source_choice = ThemedChoice(box, choices=("Google Fonts", "System fonts"))
         self.font_source_choice.SetSelection(0)
         self.font_source_choice.Bind(wx.EVT_CHOICE, self._on_font_source_changed)
         source_row.Add(self.font_source_choice, 1)
         available_box.Add(source_row, 0, wx.EXPAND | wx.ALL, 8)
-        available_box.Add(wx.StaticText(self.fonts_page, label="Search available families"), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
-        self.font_search = wx.SearchCtrl(self.fonts_page, style=wx.TE_PROCESS_ENTER)
+        available_box.Add(wx.StaticText(box, label="Search available families"), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+        self.font_search = ThemedTextField(box)
         self.font_search.SetDescriptiveText("Search the selected source")
         self.font_search.Bind(wx.EVT_TEXT, self._on_font_search_changed)
         available_box.Add(self.font_search, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.font_symbol_filter = ThemedCheckBox(self.fonts_page, label="Likely to include Ω / math symbols (Google tags)")
+        self.font_symbol_filter = ThemedCheckBox(box, label="Likely to include Ω / math symbols (Google tags)")
         self.font_symbol_filter.SetToolTip("A fast Google metadata filter. Exact symbol coverage is shown after selecting a face.")
         self.font_symbol_filter.Bind(wx.EVT_CHECKBOX, self._on_font_symbol_filter_changed)
         available_box.Add(self.font_symbol_filter, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.available_font_list = ThemedListBox(self.fonts_page)
+        self.available_font_list = ThemedListBox(box)
         self.available_font_list.SetMinSize(wx.Size(330, 230))
         # Compatibility alias retained for saved UI checks and third-party
         # customizations that used the former catalog control name.
         self.font_catalog_list = self.available_font_list
         self.available_font_list.Bind(wx.EVT_LISTBOX, self._on_available_font_selection)
         available_box.Add(self.available_font_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-        self.available_action_button = ThemedActionButton(self.fonts_page, "Install selected Google faces…", self._activate_selected_font, primary=True)
+        self.available_action_button = ThemedActionButton(box, "Install selected Google faces…", self._activate_selected_font, primary=True)
         self.available_action_button.Enable(False)
         available_box.Add(self.available_action_button, 0, wx.ALIGN_RIGHT | wx.ALL, 8)
         columns.Add(available_box, 1, wx.EXPAND | wx.RIGHT, 7)
 
         active_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Activated Kobee fonts")
-        active_note = wx.StaticText(self.fonts_page, label="System and Google fonts you add here appear in Kobee's typeface picker. Built-in fonts are always available.")
+        box = active_box.GetStaticBox()
+        active_note = wx.StaticText(box, label="System and Google fonts you add here appear in Kobee's typeface picker. Built-in fonts are always available.")
         active_note.Wrap(380)
         active_box.Add(active_note, 0, wx.EXPAND | wx.ALL, 8)
-        self.activated_font_list = ThemedListBox(self.fonts_page)
+        self.activated_font_list = ThemedListBox(box)
         self.activated_font_list.SetMinSize(wx.Size(330, 230))
         # See the matching source-list alias above. Keep the old public
         # attribute available while the page now presents activated fonts.
@@ -760,9 +771,9 @@ class SettingsDialog(AsyncDialog):
         self.activated_font_list.Bind(wx.EVT_LISTBOX, self._on_activated_font_selection)
         active_box.Add(self.activated_font_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         active_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
-        self.font_favourite_button = ThemedActionButton(self.fonts_page, "Add favourite", self._toggle_activated_favourite)
-        self.deactivate_font_button = ThemedActionButton(self.fonts_page, "Remove from Kobee", self._deactivate_selected_font)
-        self.repair_font_button = ThemedActionButton(self.fonts_page, "Repair missing", self._repair_activated_font)
+        self.font_favourite_button = ThemedActionButton(box, "Add favourite", self._toggle_activated_favourite)
+        self.deactivate_font_button = ThemedActionButton(box, "Remove from Kobee", self._deactivate_selected_font)
+        self.repair_font_button = ThemedActionButton(box, "Repair missing", self._repair_activated_font)
         active_actions.Add(self.font_favourite_button, 0, wx.RIGHT, 6)
         active_actions.Add(self.deactivate_font_button, 0, wx.RIGHT, 6)
         active_actions.Add(self.repair_font_button, 0)
@@ -771,19 +782,20 @@ class SettingsDialog(AsyncDialog):
         root.Add(columns, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
 
         preview_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Preview selected font")
+        box = preview_box.GetStaticBox()
         preview_controls = wx.BoxSizer(wx.HORIZONTAL)
-        preview_controls.Add(wx.StaticText(self.fonts_page, label="Face"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_face_choice = ThemedChoice(self.fonts_page, choices=("Regular",))
+        preview_controls.Add(wx.StaticText(box, label="Face"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.font_face_choice = ThemedChoice(box, choices=("Regular",))
         self.font_face_choice.SetMinSize(wx.Size(150, 30))
         self.font_face_choice.Bind(wx.EVT_CHOICE, self._on_font_preview_changed)
         preview_controls.Add(self.font_face_choice, 0, wx.RIGHT, 10)
-        preview_controls.Add(wx.StaticText(self.fonts_page, label="Sample"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_preview_text = wx.TextCtrl(self.fonts_page, value="R1  10kΩ  4.7µF  ±1°")
+        preview_controls.Add(wx.StaticText(box, label="Sample"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.font_preview_text = wx.TextCtrl(box, value="R1  10kΩ  4.7µF  ±1°")
         self.font_preview_text.SetMaxLength(80)
         self.font_preview_text.Bind(wx.EVT_TEXT, self._on_font_preview_changed)
         preview_controls.Add(self.font_preview_text, 1)
         preview_box.Add(preview_controls, 0, wx.EXPAND | wx.ALL, 8)
-        self.font_preview = FontPreviewPanel(self.fonts_page)
+        self.font_preview = FontPreviewPanel(box)
         preview_box.Add(self.font_preview, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         root.Add(preview_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 14)
         self.font_status = wx.StaticText(self.fonts_page, label="Select a font from either column to preview it.")
@@ -1316,11 +1328,10 @@ class SettingsDialog(AsyncDialog):
         self.upload_list.Bind(wx.EVT_LISTBOX, self._on_upload_selection)
         asset_body.Add(self.upload_list, 1, wx.EXPAND | wx.RIGHT, 8)
         preview_box = wx.StaticBoxSizer(wx.VERTICAL, self.upload_page, "Selected asset preview")
-        self.asset_preview = FontPreviewPanel(self.upload_page)
+        self.asset_preview = FontPreviewPanel(preview_box.GetStaticBox())
         self.asset_preview.SetMinSize(wx.Size(270, 230))
         preview_box.Add(self.asset_preview, 1, wx.EXPAND | wx.ALL, 8)
-        self.asset_preview_status = wx.StaticText(self.upload_page, label="Select an asset to preview it")
-        self.asset_preview_status.Wrap(270)
+        self.asset_preview_status = wx.StaticText(preview_box.GetStaticBox(), label="Select an asset to preview it")
         preview_box.Add(self.asset_preview_status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         asset_body.Add(preview_box, 0, wx.EXPAND)
         root.Add(asset_body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
@@ -1710,21 +1721,26 @@ class SettingsDialog(AsyncDialog):
         asset = self._upload_items[index] if 0 <= index < len(self._upload_items) else None
         if asset is None:
             self.asset_preview.set_message("Select an asset to preview it")
-            self.asset_preview_status.SetLabel("Select an icon or graphic from the list.")
+            self._set_asset_status("Select an icon or graphic from the list.")
             return
         try:
             polygons, size = render_svg(
                 asset.path, 20.0, allow_strokes=self._asset_namespace() == "graphics"
             )
             self.asset_preview.set_polygons(polygons)
-            self.asset_preview_status.SetLabel(
+            self._set_asset_status(
                 "{} · {} · {}\nAspect ratio preserved in this preview.".format(
                     asset.name, asset.variant, asset.scope
                 )
             )
         except (OSError, ValueError) as error:
             self.asset_preview.set_message("Preview unavailable")
-            self.asset_preview_status.SetLabel("Could not preview this asset: {}".format(error))
+            self._set_asset_status("Could not preview this asset: {}".format(error))
+
+    def _set_asset_status(self, message):
+        set_wrapped_label(self.asset_preview_status, message, 270)
+        self.asset_preview_status.GetParent().Layout()
+        self.upload_page.Layout()
 
     def _update_upload_actions(self):
         if not hasattr(self, "edit_png_button"):
