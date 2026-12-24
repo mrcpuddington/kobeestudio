@@ -15,6 +15,34 @@ import wx
 from .theme import is_dark_mode
 
 
+def bind_click(control, handler, deferred=False):
+    """Call ``handler`` for a complete click: pressed and released on ``control``.
+
+    A release alone is not a click. After a message box closes, Cocoa can send
+    the next release to the control used before it. ``deferred`` handlers run
+    once the mouse event has finished, so they may open modal windows safely.
+    """
+    pressed = [False]
+
+    def on_down(event):
+        pressed[0] = True
+        event.Skip()
+
+    def on_up(event):
+        complete = pressed[0] and control.GetClientRect().Contains(event.GetPosition())
+        pressed[0] = False
+        if not complete:
+            event.Skip()
+        elif deferred:
+            wx.CallAfter(lambda: handler(None) if control else None)
+        else:
+            handler(event)
+
+    control.Bind(wx.EVT_LEFT_DOWN, on_down)
+    control.Bind(wx.EVT_LEFT_DCLICK, on_down)
+    control.Bind(wx.EVT_LEFT_UP, on_up)
+
+
 def _colours():
     dark = is_dark_mode(wx)
     values = {
@@ -79,7 +107,7 @@ class ThemedChoice(wx.Control):
         self.SetMinSize(wx.Size(112, 30))
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
@@ -212,7 +240,7 @@ class ThemedSpinCtrlDouble(wx.Control):
         self.SetMinSize(wx.Size(84, 30))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, self._on_size)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click)
         self.editor.Bind(wx.EVT_TEXT, self._on_text)
         self.editor.Bind(wx.EVT_TEXT_ENTER, self._on_text_enter)
         bind_numeric_mousewheel_guard(self)
@@ -227,8 +255,12 @@ class ThemedSpinCtrlDouble(wx.Control):
 
     def _on_size(self, event):
         size = self.GetClientSize()
-        self.editor.SetPosition(wx.Point(5, 3))
-        self.editor.SetSize(wx.Size(max(1, size.width - self.arrow_width - 7), max(1, size.height - 6)))
+        # Native borderless editors draw their text at the top, so size the
+        # editor to one line and centre it inside the painted field.
+        available = max(1, size.height - 6)
+        line = min(available, max(1, self.editor.GetBestSize().height))
+        self.editor.SetPosition(wx.Point(5, 3 + (available - line) // 2))
+        self.editor.SetSize(wx.Size(max(1, size.width - self.arrow_width - 7), line))
         event.Skip()
 
     def _finite(self, value):
@@ -427,7 +459,7 @@ class ThemedActionButton(wx.Control):
         self.SetMinSize(self._best_size)
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click, deferred=True)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
@@ -504,7 +536,7 @@ class ThemedListBox(wx.Control):
         self._scroll_offset = 0
         self.SetMinSize(wx.Size(180, 120))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click)
         self.Bind(wx.EVT_MOTION, self._on_motion)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
         self.Bind(wx.EVT_MOUSEWHEEL, self._on_wheel)
@@ -694,7 +726,7 @@ class ThemedCheckBox(wx.Control):
         self.SetMinSize(wx.Size(width + 30, 28))
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
 
     def GetValue(self):
@@ -751,7 +783,7 @@ class ThemedTextButton(wx.Control):
         self.SetMinSize(wx.Size(max(28, width + 14), 26))
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click, deferred=True)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
 
     def _on_click(self, event):

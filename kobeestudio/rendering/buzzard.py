@@ -1,7 +1,9 @@
 # Original code from: https://github.com/sparkfunX/Buzzard
+import math
 import os
 import time
 import copy
+import unicodedata
 import re
 import logging
 import wx
@@ -15,6 +17,7 @@ from svg2mod.exporter import Svg2ModExport, Svg2ModExportLatest, DEFAULT_DPI
 from svg2mod.importer import Svg2ModImport
 
 from ..core.font_library import FontLibraryStore
+from ..core.outline_union import resolve_text_outlines
 from ..core.text_formatting import formatted_runs
 
 # svg2mod configures DEBUG/INFO stream handlers at import time, including an
@@ -22,6 +25,20 @@ from ..core.text_formatting import formatted_runs
 # repeated live previews can fill that pipe and block the renderer forever.
 logging.getLogger("svg2mod").setLevel(logging.ERROR)
 logging.getLogger("svg2mod-unfiltered").setLevel(logging.ERROR)
+
+class OutlineText(svg.Text):
+    """Text whose overlapping glyph strokes are merged before export."""
+
+    def segments(self, precision=0):
+        glyphs = [
+            [[(point.x, point.y) for point in contour] for contour in path.segments(precision)]
+            for paths in self.paths for path in paths
+        ]
+        return [
+            [svg.Point(x, y) for x, y in contour]
+            for contours in resolve_text_outlines(glyphs) for contour in contours
+        ]
+
 
 class Padding():
     def __init__(self):
@@ -44,12 +61,14 @@ class Buzzard():
         self.minHeight = 0.1
         self.alignment = ''
         self.leftCap = ''                # Used to store cap shape for left side of tag
+        self.parseEndcaps = True         # Read "(TEXT)" style end caps from formatted text
         self.rightCap = ''               # Used to store cap shape for right side of tag-
         self.svgText = None
         self.inlineFormat = False
         self.lineOverThickness = 2
         self.lineOverStyle = 'Square'
         self.lineSpacing = 15
+        self._cmaps = {}
         # Index the locally installed, renderable system fonts first. The
         # svg2mod cache keeps this work to once per Kobee process, then our
         # bundled and user-downloaded faces are layered on top.
@@ -106,6 +125,24 @@ class Buzzard():
 
         return mod.polys
 
+    def missing_characters(self, text, inline_format=False):
+        """Return visible characters the current typeface cannot draw."""
+        if inline_format:
+            text = ''.join(run.text for run in formatted_runs(text))
+        probe = svg.Text()
+        probe.set_font(self.fontName)
+        if not getattr(probe, 'font_file', None):
+            return ()
+        cmap = self._cmaps.get(probe.font_file)
+        if cmap is None:
+            with ttFont.TTFont(probe.font_file, lazy=True) as font:
+                cmap = frozenset(font.getBestCmap() or ())
+            self._cmaps[probe.font_file] = cmap
+        return tuple(dict.fromkeys(
+            char for char in text
+            if not char.isspace() and unicodedata.category(char) != 'Cf' and ord(char) not in cmap
+        ))
+
     def text_height(self, char_used_for_height='H'):
         # t is an svg Text element
         t = svg.Text()
@@ -126,7 +163,7 @@ class Buzzard():
     #
     def renderLabel(self, inString):
         # t is an svg Text element
-        t = svg.Text()
+        t = OutlineText()
 
         t.set_font(self.fontName)
 
@@ -268,9 +305,9 @@ class Buzzard():
 
     def formatString(self, inString, fontName):
         """Render formatted runs using real glyph advances, including spaces."""
-        output = svg.Text()
+        output = OutlineText()
         output.set_font(fontName)
-        text = self.extractEndcaps(inString)
+        text = self.extractEndcaps(inString) if self.parseEndcaps else inString
         lines = []
         with ttFont.TTFont(output.font_file) as font:
             glyphs = font.getGlyphSet()
@@ -297,10 +334,18 @@ class Buzzard():
                                 if enabled:
                                     path = svg.Path()
                                     if self.lineOverStyle == 'Rounded':
+                                        # Explicit points: an arc this small is
+                                        # otherwise flattened to a square end.
                                         radius = thickness / 2.0
-                                        path.parse('M {},{} h {} a {},{} 0 0 1 0,{} h {} a {},{} 0 0 1 0,{} z'.format(
-                                            offset, y, advance, radius, radius, thickness,
-                                            -advance, radius, radius, -thickness))
+                                        points = [
+                                            (centre + side * radius * math.sin(step * math.pi / 8),
+                                             y + radius - side * radius * math.cos(step * math.pi / 8))
+                                            for centre, side in ((offset + advance, 1), (offset, -1))
+                                            for step in range(9)
+                                        ]
+                                        path.parse('M ' + ' L '.join(
+                                            '{:.6f},{:.6f}'.format(*point) for point in points
+                                        ) + ' z')
                                     else:
                                         path.parse('M {},{} h {} v {} h {} z'.format(offset, y, advance, thickness, -advance))
                                     output.paths.append([path])
@@ -309,89 +354,6 @@ class Buzzard():
         self._align_line_paths(lines)
         output.transform_styles(output.matrix)
         return output
-
-    # Detect endcap characters and remove them
-        inString = self.extractEndcaps(inString)
-
-        for lineIndex,lineString in enumerate(inString.split('\n')):
-
-            for chunkIndex,chunk in enumerate(re.split(r"(~{.*?})", lineString)):
-
-                chunkPath = svg.Text()
-                chunkPath.set_font(fontName)
-                bbox = any
-
-                # Weed out empty matches from the split
-                if len(chunk) > 0 and chunk.isspace() == False:
-
-                    # If this chunk is marked up for overlining...
-                    if chunk.startswith("~{") and chunk.endswith("}"):
-                        chunk = chunk[2:]
-                        chunk = chunk[:-1]
-                        preSpaces = 0
-                        # Count up leading spaces, remove them from the string, and add to the offset
-                        while chunk.startswith(" "):
-                            chunk = chunk[1:]
-                            horizontalOffset += spaceWidth
-                            preSpaces += 1
-                        # Render the text
-                        chunkPath.add_text(chunk, origin=svg.Point(horizontalOffset, 15*lineIndex))
-                        chunkPath.convert_to_path()
-                        bbox = chunkPath.bbox()
-                        postSpaces = 0
-                        # Count up trailing spaces, remove them from the string, and add to the offset
-                        while chunk.endswith(" "):
-                            chunk = chunk[:-1]
-                            horizontalOffset += spaceWidth
-                            postSpaces += 1
-                        # If this is the first chunk we've rendered, use chunkPath to set the variable type
-                        if formattedText == []:
-                            formattedText = chunkPath            
-                        else:
-                            formattedText.paths.append([chunkPath])     
-                        # Render the overline
-                        if self.lineOverStyle == "Square":                                  
-                            pstr = "M {},{} ".format(bbox[0].x - (preSpaces*spaceWidth), bbox[0].y-1)
-                            pstr += "L {},{} ".format(bbox[0].x - (preSpaces*spaceWidth), bbox[0].y-(self.lineOverThickness+1))
-                            pstr += "L {},{} ".format(bbox[1].x + (postSpaces*spaceWidth), bbox[0].y-(self.lineOverThickness+1))
-                            pstr += "L {},{} ".format(bbox[1].x + (postSpaces*spaceWidth), bbox[0].y-1)
-                            pstr += "z"
-                        elif self.lineOverStyle == "Rounded":
-                            pstr = "M {},{} ".format(bbox[0].x - (preSpaces*spaceWidth), bbox[0].y-1)
-                            pstr += "a {},{} 0 0 1 0,{} ".format(self.lineOverThickness/2, self.lineOverThickness/2,-self.lineOverThickness)                            
-                            pstr += "L {},{} ".format(bbox[1].x + (postSpaces*spaceWidth), bbox[0].y-(self.lineOverThickness+1))
-                            pstr += "a {},{} 0 0 1 0,{} ".format(self.lineOverThickness/2, self.lineOverThickness/2,self.lineOverThickness)
-                            pstr += "z"
-
-                        p = svg.Path()
-                        p.parse(pstr)
-                        formattedText.paths.append([p])
-                        horizontalOffset += bbox[1].x - bbox[0].x
-
-                    # If this chunk is not marked up for overlining...
-                    else:
-                        # Count up leading spaces, remove them from the string, and add to the offset
-                        while chunk.startswith(" "):
-                            chunk = chunk[1:]
-                            horizontalOffset += spaceWidth
-                        # Render the text
-                        chunkPath.add_text(chunk, origin=svg.Point(horizontalOffset, 15*lineIndex))                        
-                        chunkPath.convert_to_path()
-                        bbox = chunkPath.bbox()
-                        horizontalOffset += bbox[1].x - bbox[0].x 
-                        # Count up trailing spaces, remove them from the string, and add to the offset
-                        while chunk.endswith(" "):
-                            chunk = chunk[:-1]
-                            horizontalOffset += spaceWidth
-                        # If this is the first chunk we've rendered, use chunkPath to set the variable type
-                        if formattedText == []:
-                            formattedText = chunkPath
-                        else:
-                            formattedText.paths.append([chunkPath])
-                        
-            horizontalOffset = 0
-
-        return(formattedText)
 
     # Detect endcap characters and remove them, also set the endcap style accordingly
     def extractEndcaps(self, string):

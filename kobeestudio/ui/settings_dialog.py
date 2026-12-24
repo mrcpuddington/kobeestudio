@@ -249,9 +249,12 @@ class PngTraceDialog(AsyncDialog):
         controls_panel.SetMinSize(wx.Size(390, -1))
         controls = wx.BoxSizer(wx.VERTICAL)
         controls_panel.SetSizer(controls)
-        grid = wx.FlexGridSizer(0, 2, 8, 9); grid.AddGrowableCol(1); controls.Add(grid, 0, wx.EXPAND)
+        grid = wx.FlexGridSizer(0, 2, 8, 9); grid.AddGrowableCol(1); controls.Add(grid, 0, wx.EXPAND | wx.TOP, 5)
         self.threshold = wx.Slider(controls_panel, minValue=0, maxValue=255, value=settings.threshold)
         self.alpha = wx.Slider(controls_panel, minValue=0, maxValue=255, value=settings.alpha_cutoff)
+        for slider in (self.threshold, self.alpha):
+            # Cocoa reports a height smaller than the slider's round handle.
+            slider.SetMinSize(wx.Size(-1, max(28, slider.GetBestSize().height)))
         self.smoothing = ThemedSpinCtrl(controls_panel, min=0, max=3, initial=settings.smoothing)
         self.despeckle = ThemedSpinCtrl(controls_panel, min=0, max=10000, initial=settings.despeckle_pixels)
         self.width = ThemedSpinCtrlDouble(controls_panel, min=0.1, max=1000, initial=settings.width_mm, inc=0.1)
@@ -262,7 +265,6 @@ class PngTraceDialog(AsyncDialog):
             grid.Add(wx.StaticText(controls_panel,label=label),0,wx.ALIGN_CENTER_VERTICAL); grid.Add(control,1,wx.EXPAND)
         controls.Add(self.invert,0,wx.TOP,10); controls.Add(self.crop,0,wx.TOP,7)
         self.legend = wx.StaticText(controls_panel, label="")
-        self.legend.Wrap(360)
         controls.Add(self.legend, 0, wx.EXPAND | wx.TOP, 10)
         self.status = wx.StaticText(controls_panel,label=""); controls.Add(self.status,0,wx.EXPAND|wx.TOP,10)
         controls.AddStretchSpacer(1)
@@ -311,6 +313,8 @@ class PngTraceDialog(AsyncDialog):
             "Preview key: black = printable PCB artwork; white = relief (nothing is placed). "
             "This trace currently uses {}.".format(printable)
         )
+        self.legend.Wrap(360)
+        self.legend.GetParent().Layout()
         self.status.SetLabel("Tracing preview…")
         self._preview_timer.StartOnce(120)
 

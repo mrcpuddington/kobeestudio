@@ -688,6 +688,9 @@ class SymbolCatalog:
         try:
             return self._by_key[(asset_id, _slug(variant, "variant"))]
         except KeyError:
+            if str(asset_id).startswith("custom."):
+                # The generated id means nothing to the user.
+                raise ValueError("The uploaded symbol used here is no longer in your library. Choose another symbol.")
             raise ValueError("Unknown SVG symbol variant: {} {}".format(asset_id, variant))
 
     def variants(self, asset_id: str) -> Tuple[SymbolAsset, ...]:

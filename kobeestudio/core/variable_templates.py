@@ -16,6 +16,7 @@ from .data_paths import project_data_root, user_data_root
 
 VARIABLE_TEMPLATE_SCHEMA_VERSION = 1
 _VARIABLE = re.compile(r"\$\{([^{}]+)\}")
+_FORMAT_RUN = re.compile(r"[~^_!]\{[^{}]*\}")
 _MULTIPART_SECTION = re.compile(r"\[([^\[\]]*)\]")
 
 
@@ -46,6 +47,10 @@ def validate_variable_template(template_text: str) -> str:
     if any(ord(character) < 32 and character not in "\n\t" for character in text):
         raise ValueError("Variable template contains unsupported control characters")
     stripped = _VARIABLE.sub("", text)
+    # V^{2}, D_{0}, ~{RESET} and !{text} are KiCad text formatting.
+    count = 1
+    while count:
+        stripped, count = _FORMAT_RUN.subn("", stripped)
     if "${" in stripped or "}" in stripped:
         raise ValueError("Variable expressions must use KiCad syntax such as ${REVISION}")
     if any(match.group(1) != match.group(1).strip() for match in _VARIABLE.finditer(text)):

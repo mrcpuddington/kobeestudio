@@ -224,9 +224,14 @@ class FontLibraryStoreTests(unittest.TestCase):
             (root / "cache/font-previews/v1").mkdir(parents=True)
             (root / "cache/font-previews/v1/preview.ttf").write_bytes(b"cache")
             archive = root / "backup.zip"
-            self.assertEqual(0, export_library(root, archive))
+            # Only cache files exist, so there is nothing worth backing up.
+            with self.assertRaisesRegex(ValueError, "no Kobee Studio data"):
+                export_library(root, archive)
+            self.assertFalse(archive.exists())
+            (root / "preferences.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(1, export_library(root, archive))
             with zipfile.ZipFile(archive) as bundle:
-                self.assertEqual([], bundle.namelist())
+                self.assertEqual(["preferences.json"], bundle.namelist())
 
 
 class LibraryArchiveExpansionTests(unittest.TestCase):

@@ -21,6 +21,10 @@ METADATA_FIELD_NAME = "KOBEE_STUDIO_DATA"
 DESIGNATOR_METADATA_FIELD_NAME = "KOBEE_DESIGNATOR_DATA"
 
 
+class ArtworkMissingError(RuntimeError):
+    """The artwork being edited was deleted from the board."""
+
+
 @dataclass(frozen=True)
 class IpcPolygon:
     points: Polygon
@@ -460,14 +464,19 @@ class IpcArtworkPlacement:
             old_footprint is not None and sys.platform == "win32"
             and re.match(r"10\.0\.6(?:\D|$)", self.session.version()) is not None
         )
+        if old_footprint is not None:
+            # Studio runs beside PCB Editor, so the artwork can be moved,
+            # rotated, locked or deleted after the editor opened. KiCad also
+            # reports success when asked to update an item that is gone.
+            original = self._find_board_item(old_footprint.id)
+            if original is None:
+                raise ArtworkMissingError("The original artwork is no longer on the board.")
+            old_footprint = original
+
         if replacement:
             # CreateItems assigns a fresh identity. It cannot inherit the
             # original's group membership, so leave grouped artwork intact.
             board = self.session.board
-            original = self._find_board_item(old_footprint.id)
-            if original is None:
-                raise RuntimeError("The original artwork is no longer on the board. Reopen the editor.")
-            old_footprint = original
             if any(old_footprint.id in group.proto.items for group in board.get_groups()):
                 raise RuntimeError("Ungroup this artwork before updating it on KiCad 10.0.6.")
 

@@ -3,3 +3,7 @@ kicad-python>=0.7,<0.8
 Pillow>=10,<13
 Brotli>=1,<2
 certifi>=2025.8
+# KiCad's bundled Python already provides wxPython and keeps using it. On macOS
+# KiCad can also be set to Apple's Python, which has none. Linux uses the
+# distribution package because PyPI has no broadly compatible wheels.
+wxPython>=4.2,<5; sys_platform == "darwin"

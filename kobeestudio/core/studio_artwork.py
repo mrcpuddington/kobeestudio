@@ -125,11 +125,29 @@ class TextVectorizer:
         for name in ("top", "right", "bottom", "left"):
             setattr(buzzard.padding, name, 0.001)
 
+        missing = buzzard.missing_characters(text, buzzard.inlineFormat)
+        if missing:
+            raise ValueError(
+                "This typeface has no {} for {}. Remove {} or choose another typeface.".format(
+                    "character" if len(missing) == 1 else "characters",
+                    ", ".join(
+                        "\u201c{}\u201d".format(char) if char.isprintable() else "U+{:04X}".format(ord(char))
+                        for char in missing[:6]
+                    ) + (" and others" if len(missing) > 6 else ""),
+                    "it" if len(missing) == 1 else "them",
+                )
+            )
         natural_height = buzzard.text_height()
         if natural_height <= 0:
             raise ValueError("Selected font has no measurable capital height")
         buzzard.scaleFactor = (typography.height_mm / natural_height) * (96.0 / 25.4)
-        raw_polygons = buzzard.generate(text)
+        # Studio draws its own containers, so brackets the user types are text.
+        previous_endcaps = getattr(buzzard, "parseEndcaps", True)
+        buzzard.parseEndcaps = False
+        try:
+            raw_polygons = buzzard.generate(text)
+        finally:
+            buzzard.parseEndcaps = previous_endcaps
         # ``Buzzard.generate`` returns points that Svg2Points has already
         # converted from 96-DPI SVG units to millimetres.  ``scaleFactor`` is
         # therefore the only remaining multiplier.  Applying 25.4 / 96 here

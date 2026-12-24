@@ -97,6 +97,7 @@ from .themed_controls import (
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
     ThemedTextButton,
+    bind_click,
 )
 from .main_dialog import (
     CAP_LABELS,
@@ -359,7 +360,7 @@ class KobeeTab(wx.Control):
         self.SetInitialSize(self._best_size)
         self.SetMinSize(self._best_size)
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._activate)
+        bind_click(self, self._activate)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
@@ -450,7 +451,7 @@ class KobeeAction(wx.Control):
         self.SetInitialSize(self._best_size)
         self.SetMinSize(self._best_size)
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click, deferred=True)
         self.Bind(wx.EVT_SET_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
         self.Bind(wx.EVT_KILL_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
@@ -643,7 +644,7 @@ class SegmentedChoice(wx.Control):
         minimum_width = 150 if self.rows == 2 else max(124, len(self.choices) * 60)
         self.SetMinSize(wx.Size(minimum_width, 64 if self.rows == 2 else 32))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+        bind_click(self, self._on_click)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
 
     def GetStringSelection(self):
@@ -974,8 +975,20 @@ class PreviewCanvas(wx.Panel):
         if callback is None:
             self._transform_mode = None
             self._transform_start = None
-        self._update_transform_geometry()
+        self._rebuild_cache()
         self.Refresh(False)
+
+    def _transform_frame(self):
+        """Return the graphic's rotated frame corners in board coordinates."""
+        graphic = self._transform_graphic
+        if graphic is None or self._transform_handler is None:
+            return ()
+        half_width, half_height = graphic.size.width / 2.0, graphic.size.height / 2.0
+        angle = math.radians(graphic.rotation_deg); cosine, sine = math.cos(angle), math.sin(angle)
+        return tuple(
+            Point(x*cosine-y*sine+graphic.position.x, x*sine+y*cosine+graphic.position.y)
+            for x, y in ((-half_width,-half_height),(half_width,-half_height),(half_width,half_height),(-half_width,half_height))
+        )
 
     def _world_to_device(self, point):
         x = -point.x if is_bottom(self._layer) else point.x
@@ -984,14 +997,10 @@ class PreviewCanvas(wx.Panel):
 
     def _update_transform_geometry(self):
         graphic = self._transform_graphic
-        if graphic is None or self._transform_handler is None:
+        corners = tuple(self._world_to_device(point) for point in self._transform_frame())
+        if not corners:
             self._transform_corners = (); self._rotation_handle = None; return
-        half_width, half_height = graphic.size.width / 2.0, graphic.size.height / 2.0
-        angle = math.radians(graphic.rotation_deg); cosine, sine = math.cos(angle), math.sin(angle)
-        corners = []
-        for x, y in ((-half_width,-half_height),(half_width,-half_height),(half_width,half_height),(-half_width,half_height)):
-            corners.append(self._world_to_device(Point(x*cosine-y*sine+graphic.position.x, x*sine+y*cosine+graphic.position.y)))
-        self._transform_corners = tuple(corners)
+        self._transform_corners = corners
         top_x = (corners[0].x + corners[1].x) / 2.0; top_y = (corners[0].y + corners[1].y) / 2.0
         centre = self._world_to_device(graphic.position)
         dx, dy = top_x-centre.x, top_y-centre.y; length=max(0.001,math.hypot(dx,dy))
@@ -1105,18 +1114,24 @@ class PreviewCanvas(wx.Panel):
     def _rebuild_cache(self):
         try:
             width, height = self.GetClientSize()
-            sources = self._filled + self._strokes + self._guides
+            # Artwork with blank margins is smaller than its transform frame.
+            # Fit the frame too, with room for the rotation handle outside it.
+            frame = self._transform_frame()
+            margin = min(0.3, max(0.12, 36.0 / max(1, height))) if frame else 0.12
+            sources = tuple(self._filled) + tuple(self._strokes) + tuple(self._guides) + ((frame,) if frame else ())
             converted = preview_polygons(sources, self._layer)
             raw_points = [point for polygon in converted for point in polygon]
             if raw_points:
                 min_x=min(point[0] for point in raw_points); max_x=max(point[0] for point in raw_points)
                 min_y=min(point[1] for point in raw_points); max_y=max(point[1] for point in raw_points)
                 geometry_width=max_x-min_x; geometry_height=max_y-min_y
-                usable_width=width*0.76; usable_height=height*0.76
+                usable_width=width*(1-2*margin); usable_height=height*(1-2*margin)
                 self._preview_scale=min(usable_width/max(0.000001,geometry_width),usable_height/max(0.000001,geometry_height))
                 self._preview_centre=((min_x+max_x)/2.0,(min_y+max_y)/2.0)
-            fitted = fit_preview_polygons(converted, width, height, margin=0.12)
+            fitted = fit_preview_polygons(converted, width, height, margin=margin)
             device = self._device_points(fitted)
+            if frame:
+                device = device[:-1]
             filled_end = len(self._filled)
             stroke_end = filled_end + len(self._strokes)
             self._cache = (
@@ -1221,6 +1236,39 @@ class PreviewCanvas(wx.Panel):
         return (x - centre_x) ** 2 + (y - centre_y) ** 2 <= radius ** 2
 
 
+class FlowText(wx.StaticText):
+    """Guidance text that wraps to its card instead of to a fixed width."""
+
+    def __init__(self, page, label="", beside=None):
+        super().__init__(page._active_parent, label=label)
+        self._page = page
+        self._beside = beside
+        self._flowing = False
+        self.text = label
+        page.flow_texts.append(self)
+
+    def SetLabel(self, label):
+        if self._flowing:
+            super().SetLabel(label)
+        elif label != self.text:
+            self.text = label
+            self.flow()
+            self._page._schedule_layout()
+
+    def flow(self):
+        width = self.GetParent().GetClientSize().width - 24
+        if self._beside is not None:
+            width -= self._beside.GetSize().width + 8
+        self._flowing = True
+        try:
+            super().SetLabel(self.text)
+            if width >= 80:
+                self.Wrap(width)
+        finally:
+            self._flowing = False
+        self.InvalidateBestSize()
+
+
 class ToolPage(wx.Panel):
     """One independently-owned tool page with fixed navigation and scrolling content."""
 
@@ -1242,6 +1290,7 @@ class ToolPage(wx.Panel):
         self._active_parent = self
         self._card_layout_columns = 1
         self.cards = []
+        self.flow_texts = []
         self.sections = []
         self.section_buttons = {}
         self._layout_pending = False
@@ -1307,6 +1356,12 @@ class ToolPage(wx.Panel):
         # the viewport while retaining a taller virtual size, leaving controls
         # clipped or overlapping instead of making them scrollable.
         viewport = self.content.GetClientSize()
+        if self.flow_texts:
+            # Cards need their real width before guidance can wrap to it.
+            self.content_panel.SetSize(wx.Size(max(1, viewport.width), self.content_panel.GetSize().height))
+            self.content_panel.Layout()
+            for text in self.flow_texts:
+                text.flow()
         content_height = max(1, self.columns_sizer.CalcMin().height)
         content_size = wx.Size(
             max(1, viewport.width),
@@ -1356,8 +1411,7 @@ class ToolPage(wx.Panel):
         heading = wx.StaticText(self._active_parent, label=title)
         heading.SetFont(heading.GetFont().Bold())
         box.Add(heading, 0, wx.TOP | wx.BOTTOM, 3)
-        note = wx.StaticText(self._active_parent, label=description)
-        note.Wrap(540)
+        note = FlowText(self, label=description)
         box.Add(note, 0, wx.EXPAND | wx.BOTTOM, 8)
         actions = wx.BoxSizer(wx.HORIZONTAL)
         actions.Add(
@@ -1437,6 +1491,8 @@ class ToolPage(wx.Panel):
             return "Advanced"
         if title == "Array":
             return "Array"
+        if title == "Designator automation":
+            return "Designators"
         if "header" in title.lower():
             return "Basics"
         if "code" in title.lower() or "barcode" in title.lower():
@@ -1629,7 +1685,7 @@ class ToolPage(wx.Panel):
 
         text_label = wx.StaticText(
             self._active_parent,
-            label="Label text" if self.mode == "Label" else "Labels (one per line)",
+            label="Labels (one per line)" if self.mode in ("2.54 mm Pin Header", "Component Array") else "Label text",
         )
         text = self.text(MODE_DEFAULTS[self.mode]["MultiLineText"], multiline)
         # Header and array labels are the places where users routinely enter
@@ -2091,6 +2147,11 @@ class ToolPage(wx.Panel):
         self._add(grid, "HeightCtrl", "Text height (mm)", self.spin(0.1, max_height, defaults.get("HeightCtrl", 1.2), 0.1))
         self._add(grid, "AlignmentChoice", "Alignment", self.choice(("Left", "Center", "Right"), defaults.get("AlignmentChoice", "Center")))
         self._add(grid, "LineSpacingCtrl", "Line spacing", self.spin(0.1, 10, 1.5, 0.1))
+        # These tools draw one line per label, so line spacing has no effect.
+        self._set_field_visible(
+            "LineSpacingCtrl",
+            self.mode not in ("2.54 mm Pin Header", "Component Callout", "Component Array"),
+        )
         if width:
             self._add(grid, "WidthCtrl", "Minimum width (mm)", self.spin(0, 200, 0, 0.1))
         if self.mode == "Label":
@@ -2123,15 +2184,14 @@ class ToolPage(wx.Panel):
     def _build(self):
         if self.label == "Variables":
             template = self._card("Variable template")
-            helper = wx.StaticText(
-                self._active_parent,
+            helper = FlowText(
+                self,
                 label=(
                     "Create a reusable variable label. Kobee resolves ${NAME} using "
                     "the current project values, then places it as normal label artwork "
                     "with the selected container and knockout."
                 ),
             )
-            helper.Wrap(430)
             template.Add(helper, 0, wx.EXPAND | wx.BOTTOM, 10)
             grid = self._grid(template)
             self._variable_templates = ()
@@ -2167,14 +2227,13 @@ class ToolPage(wx.Panel):
             # text, not in the choice label where it used to be clipped.
             available.SetMinSize(wx.Size(250, 30))
             value_actions = wx.BoxSizer(wx.HORIZONTAL)
+            refresh = KobeeAction(self._active_parent, "Refresh values", self._refresh_variable_values)
+            value_actions.Add(refresh, 0, wx.ALIGN_CENTER_VERTICAL)
             value_actions.Add(
-                KobeeAction(self._active_parent, "Refresh values", self._refresh_variable_values),
-                0,
-            )
-            value_actions.Add(
-                wx.StaticText(
-                    self._active_parent,
+                FlowText(
+                    self,
                     label="Reloads the current project values for this label's preview.",
+                    beside=refresh,
                 ),
                 1,
                 wx.ALIGN_CENTER_VERTICAL | wx.LEFT,
@@ -2182,22 +2241,20 @@ class ToolPage(wx.Panel):
             )
             template.Add(value_actions, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
             section_actions = wx.BoxSizer(wx.HORIZONTAL)
+            add_section = KobeeAction(self._active_parent, "Add section [ ]", self._add_multipart_section)
+            section_actions.Add(add_section, 0, wx.ALIGN_CENTER_VERTICAL)
             section_actions.Add(
-                KobeeAction(self._active_parent, "Add section [ ]", self._add_multipart_section),
-                0,
-            )
-            section_actions.Add(
-                wx.StaticText(
-                    self._active_parent,
+                FlowText(
+                    self,
                     label="Adds brackets at the cursor; type or insert a project value inside.",
+                    beside=add_section,
                 ),
                 1,
                 wx.ALIGN_CENTER_VERTICAL | wx.LEFT,
                 8,
             )
             template.Add(section_actions, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
-            self.variable_status = wx.StaticText(self._active_parent, label="")
-            self.variable_status.Wrap(430)
+            self.variable_status = FlowText(self)
             template.Add(self.variable_status, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 10)
             actions = wx.BoxSizer(wx.HORIZONTAL)
             actions.Add(KobeeAction(self._active_parent, "Save as new…", self._save_variable_template), 0, wx.RIGHT, 7)
@@ -2210,15 +2267,14 @@ class ToolPage(wx.Panel):
             available.Bind(wx.EVT_CHOICE, self._insert_selected_variable)
             self._refresh_variable_templates()
             multipart = self._card("Multipart label")
-            multipart_note = wx.StaticText(
-                self._active_parent,
+            multipart_note = FlowText(
+                self,
                 label=(
                     "Two or more [bracketed sections] automatically make one multipart label. "
                     "For example: [${PROJECT_NUMBER}] [Rev ${KOBEE_REVISION}] "
                     "[${KOBEE_HARDWARE_VERSION}]"
                 ),
             )
-            multipart_note.Wrap(430)
             multipart.Add(multipart_note, 0, wx.EXPAND | wx.BOTTOM, 10)
             multipart_grid = self._grid(multipart)
             self._add(multipart_grid, "MultiPartStartCapChoice", "Start end", self.choice(CAP_LABELS, "Rounded"))
@@ -2407,7 +2463,6 @@ class ToolPage(wx.Panel):
             self._update_component_safe_zone_ui()
         elif self.label == "Imported Graphic":
             source = self._card("Graphic file")
-            grid = self._grid(source)
             self._graphic_assets = tuple(
                 item for store in (self.dialog.global_asset_store, self.dialog.project_asset_store)
                 if store is not None for item in store.list("graphics")
@@ -2415,28 +2470,25 @@ class ToolPage(wx.Panel):
             self._graphic_visible_assets = self._graphic_assets
             self._graphic_fallback_svg = ""; self._graphic_fallback_id = ""; self._graphic_missing = False
             choose_row = wx.BoxSizer(wx.HORIZONTAL)
+            choose = KobeeAction(self._active_parent, "Choose PNG or SVG…", self._choose_graphic_file)
+            choose_row.Add(choose, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 8)
             choose_row.Add(
-                KobeeAction(self._active_parent, "Choose PNG or SVG…", self._choose_graphic_file),
-                0,
-                wx.RIGHT,
-                8,
-            )
-            choose_row.Add(
-                wx.StaticText(
-                    self._active_parent,
+                FlowText(
+                    self,
                     label="Imports for this label only; it is not added to your library.",
+                    beside=choose,
                 ),
                 1,
                 wx.ALIGN_CENTER_VERTICAL,
             )
             source.Add(choose_row, 0, wx.EXPAND | wx.BOTTOM, 10)
-            self.graphic_source_status = wx.StaticText(
-                self._active_parent,
+            self.graphic_source_status = FlowText(
+                self,
                 label="No file selected. Choose a PNG or SVG, or use a reusable graphic below.",
             )
-            self.graphic_source_status.Wrap(430)
             source.Add(self.graphic_source_status, 0, wx.EXPAND | wx.BOTTOM, 10)
             source.Add(wx.StaticText(self._active_parent, label="Reusable graphics"), 0, wx.BOTTOM, 4)
+            grid = self._grid(source)
             search = self._add(grid, "GraphicSearchCtrl", "Search", wx.SearchCtrl(self._active_parent, style=wx.TE_PROCESS_ENTER))
             search.SetDescriptiveText("Name, category, or scope")
             choices = tuple("{}  ·  {}".format(item.name, item.scope) for item in self._graphic_visible_assets) or ("No reusable graphics",)
@@ -2451,7 +2503,7 @@ class ToolPage(wx.Panel):
             self._add(grid, "GraphicRotationCtrl", "Rotation (degrees)", self.spin(-360, 360, 0, 1))
             self._add(grid, "GraphicMirrorHorizontal", "Mirror", self.checkbox("Horizontal", False))
             self._add(grid, "GraphicMirrorVertical", "Mirror", self.checkbox("Vertical", False))
-            note = wx.StaticText(self._active_parent, label="Use Settings → Asset library only to save, edit, or organise reusable graphics.")
+            note = FlowText(self, label="Use Settings → Asset library only to save, edit, or organise reusable graphics.")
             transform.Add(note, 0, wx.EXPAND | wx.TOP, 12)
             search.Bind(wx.EVT_TEXT, self._on_graphic_search_changed)
             asset_choice.Bind(wx.EVT_CHOICE, self._on_graphic_asset_changed)
@@ -2464,9 +2516,9 @@ class ToolPage(wx.Panel):
         elif self.family == "board_tools":
             box = self._card("Board cleanup" if self.label == "Cleanup" else "Designator automation")
             if self.dialog.editor_session is None:
-                box.Add(wx.StaticText(self._active_parent, label="Open Kobee Studio from KiCad PCB Editor to use board tools."), 0, wx.ALL, 8)
+                box.Add(FlowText(self, label="Open Kobee Studio from KiCad PCB Editor to use board tools."), 0, wx.ALL, 8)
             elif self.label == "Cleanup":
-                box.Add(wx.StaticText(self._active_parent, label="Safely update selected footprints or the whole board in one undoable KiCad operation."), 0, wx.BOTTOM, 12)
+                box.Add(FlowText(self, label="Safely update selected footprints or the whole board in one undoable KiCad operation."), 0, wx.BOTTOM, 12)
                 self._add_cleanup_operation(
                     box,
                     "Remove designators",
@@ -2484,7 +2536,7 @@ class ToolPage(wx.Panel):
                     "RemoveSilkscreenAfter.png",
                 )
             else:
-                box.Add(wx.StaticText(self._active_parent, label="Create styled labels from footprint references at their existing anchors."), 0, wx.BOTTOM, 12)
+                box.Add(FlowText(self, label="Create styled labels from footprint references at their existing anchors."), 0, wx.BOTTOM, 12)
                 grid = self._grid(box)
                 scope = self._add(grid, "DesignatorScopeChoice", "Apply to", self.choice(("Selected footprints", "Whole board"), "Selected footprints"))
                 self._designator_profiles = self.dialog.profile_store.list("labels")
@@ -2492,10 +2544,10 @@ class ToolPage(wx.Panel):
                     grid, "DesignatorProfileChoice", "Saved label style",
                     self.choice(("Current settings",) + tuple(item.name for item in self._designator_profiles), "Current settings"),
                 )
-                reference = wx.TextCtrl(self._active_parent, value="Select a footprint in KiCad", style=wx.TE_READONLY)
+                reference = self.text("Select a footprint in KiCad")
+                reference.editor.SetEditable(False)
                 self._add(grid, "MultiLineText", "Preview reference", reference)
-                self.designator_status = wx.StaticText(self._active_parent, label="")
-                self.designator_status.Wrap(420)
+                self.designator_status = FlowText(self)
                 box.Add(self.designator_status, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 10)
                 actions = wx.BoxSizer(wx.HORIZONTAL)
                 automatic = wx.StaticText(self._active_parent, label="KiCad selection updates automatically")
@@ -2928,7 +2980,6 @@ class ToolPage(wx.Panel):
                 if repair_advice else "",
             )
         )
-        self.graphic_source_status.Wrap(430)
         self._schedule_layout()
         self.dialog._preview_fingerprint = None
         self.dialog.request_preview()
@@ -2946,7 +2997,6 @@ class ToolPage(wx.Panel):
                 self.graphic_source_status.SetLabel(
                     "Reusable graphic: {} · {}. Manage reusable graphics in Settings → Asset library.".format(asset.name, asset.scope)
                 )
-                self.graphic_source_status.Wrap(430)
                 self._schedule_layout()
                 _, natural = render_svg(asset.path, 10.0, allow_strokes=True)
                 self._graphic_aspect_ratio = natural.width / natural.height
@@ -3121,7 +3171,9 @@ class ToolPage(wx.Panel):
             raw_template = self.controls["VariableTemplateText"].GetValue()
             settings["VariableTemplateText"] = raw_template
             if resolve_variables:
-                settings["MultiLineText"] = self.dialog.resolve_variable_template(raw_template)
+                settings["MultiLineText"] = (
+                    self.dialog.resolve_variable_template(raw_template) if raw_template.strip() else ""
+                )
             else:
                 settings["MultiLineText"] = raw_template
             # Brackets are the multipart affordance.  This makes the result
@@ -3156,6 +3208,16 @@ class ToolPage(wx.Panel):
             self.controls["IndependentEdgesChoice"].SetStringSelection(
                 "Independent" if independent else "Matched"
             )
+        if "HeaderPitchChoice" in self.controls:
+            # The pitch sets the largest allowed text height. Restore it first
+            # so a saved height is not clipped to the previous pitch's limit.
+            for key in ("HeaderPitchChoice", "HeaderCustomPitchCtrl"):
+                if settings.get(key) not in (None, ""):
+                    value = settings[key]
+                    if key in MEASUREMENT_SETTING_KEYS:
+                        value = from_millimetres(float(value), self.measurement_unit)
+                    _set_control_value(self.controls[key], value)
+            self._on_header_pitch_changed(None)
         for key, control in self.controls.items():
             if key == "ShapeChoice" and saved_shape == special_shape:
                 continue
@@ -3208,7 +3270,6 @@ class ToolPage(wx.Panel):
                 self.graphic_source_status.SetLabel(
                     "Embedded graphic from this placed item — not saved to the reusable library."
                 )
-                self.graphic_source_status.Wrap(430)
                 self._schedule_layout()
             self._graphic_aspect_ratio = self._measurement_mm("GraphicWidthCtrl") / max(0.1, self._measurement_mm("GraphicHeightCtrl"))
         if "ContentModeChoice" in self.controls:
@@ -3975,7 +4036,13 @@ class StudioEditorDialog(AsyncDialog):
                 button.symbol_catalog = self.symbol_catalog
 
     def _on_char_hook(self, event):
-        if event.GetKeyCode() == wx.WXK_RETURN and (event.ControlDown() or event.ShiftDown()):
+        # ControlDown() is the Command key on macOS; RawControlDown() is Ctrl.
+        modified = event.ControlDown() or event.RawControlDown() or event.ShiftDown()
+        if (
+            event.GetKeyCode() in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+            and modified
+            and self._family != "project_data"  # syncing is always explicit
+        ):
             if self._tool == "Designators":
                 self.apply_designators_from_page(event)
             elif self._family != "board_tools":
@@ -3998,8 +4065,13 @@ class StudioEditorDialog(AsyncDialog):
 
     def run_board_cleanup(self, operation, scope):
         if self.editor_session is None: return
-        service = self.editor_session.board_tools()
-        eligible, skipped = service.eligible(scope)
+        try:
+            service = self.editor_session.board_tools()
+            eligible, skipped = service.eligible(scope)
+        except Exception as error:
+            traceback.print_exc()
+            wx.MessageBox(str(error), "Board cleanup failed", wx.OK | wx.ICON_ERROR, self)
+            return
         if not eligible:
             wx.MessageBox("No eligible footprints were found.", "Board cleanup", wx.OK | wx.ICON_INFORMATION, self); return
         description = "designators" if operation == "designators" else "silkscreen graphics and free text on both sides"
@@ -4146,7 +4218,7 @@ class StudioEditorDialog(AsyncDialog):
             self.preview.set_artwork((), (), (), FRONT_SILKSCREEN)
             self.preview_error.SetLabel("")
             if show_message:
-                wx.MessageBox(page.designator_status.GetLabel(), "Designators", wx.OK | wx.ICON_INFORMATION, self)
+                wx.MessageBox(page.designator_status.text, "Designators", wx.OK | wx.ICON_INFORMATION, self)
             return ()
         if unchanged:
             self._set_designator_apply_enabled(True)
@@ -4362,6 +4434,23 @@ class StudioEditorDialog(AsyncDialog):
             )
         )
 
+    def _variable_warning(self, template_text):
+        """Name placeholders that would be drawn literally or as nothing."""
+        unknown, empty = [], []
+        for name in variable_names(template_text):
+            token = "${" + name + "}"
+            value = self.resolve_variable_template(token)
+            if value == token:
+                unknown.append(token)
+            elif not value.strip():
+                empty.append(token)
+        parts = []
+        if unknown:
+            parts.append("Not found in this project: {}.".format(", ".join(unknown)))
+        if empty:
+            parts.append("Empty in this project: {}.".format(", ".join(empty)))
+        return " ".join(parts)
+
     def resolve_variable_template(self, template_text):
         raw = validate_variable_template(template_text)
         # Kobee-managed values are read directly from the project's current
@@ -4377,6 +4466,8 @@ class StudioEditorDialog(AsyncDialog):
                 # project variables, then fill anything it intentionally left
                 # native from the current map.
                 expanded = str(self.editor_session.board.expand_text_variables(current))
+                if not expanded.strip():
+                    return expanded
                 return expand_variable_template(expanded, self._project_text_variables)
             except Exception:
                 pass
@@ -4471,7 +4562,8 @@ class StudioEditorDialog(AsyncDialog):
         if tool == self._tool and not self._loading:
             return
         self._tool = tool
-        self._last_valid = None
+        # Never show one tool's artwork as another tool's preview.
+        self._clear_artwork()
         self._preview_fingerprint = None
         self._family = self.page_by_tool[tool].family
         self._last_tool_by_family[self._family] = tool
@@ -4838,7 +4930,11 @@ class StudioEditorDialog(AsyncDialog):
         try:
             self._render_preview()
         except Exception as error:
-            traceback.print_exc()
+            # Invalid input is explained beside the preview. KiCad shows
+            # anything written to stderr as a plug-in warning, so reserve
+            # tracebacks for genuine faults.
+            if not isinstance(error, ValueError):
+                traceback.print_exc()
             self._preview_fingerprint = None
             self._show_preview_error(error)
 
@@ -4871,6 +4967,9 @@ class StudioEditorDialog(AsyncDialog):
 
         self.error = None
         try:
+            if self._tool == "Variables" and not str(settings.get("VariableTemplateText", "")).strip():
+                self._show_empty_preview("Enter template text to preview the label")
+                return
             if self._tool == "Imported Graphic":
                 geometry = str(settings.get("GraphicGeometrySvg", ""))
                 if not geometry:
@@ -4878,17 +4977,7 @@ class StudioEditorDialog(AsyncDialog):
                     # version of the previous label.  Never retain stale
                     # artwork here: it makes the Graphic tab appear to have
                     # selected a label that cannot actually be placed.
-                    self.artwork = None
-                    self.polys = []
-                    self.stroke_polys = []
-                    self.guide_polys = []
-                    self.preview.set_artwork((), (), (), self.output_layer)
-                    self.preview.set_transform_handler()
-                    self.preview_error.SetLabel("Choose or upload a graphic asset")
-                    self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
-                    self.place_button.Disable()
-                    side = "Bottom side · front-view mirror" if is_bottom(self.output_layer) else "Front side"
-                    self.preview_status.SetLabel("{} · {}".format(side, LAYER_LABELS[self.output_layer]))
+                    self._show_empty_preview("Choose or upload a graphic asset")
                     return
                 graphic = GraphicObject(
                     object_id="graphic.main", asset_id=str(settings.get("GraphicAssetId", "embedded")), geometry_svg=geometry,
@@ -5095,13 +5184,36 @@ class StudioEditorDialog(AsyncDialog):
             self.preview._anchor = self.artwork.document.origin if "PlacementAnchorChoice" in settings else None
             graphic = next((item for item in self.artwork.document.objects if isinstance(item, GraphicObject)), None)
             self.preview.set_transform_handler(graphic, self._on_graphic_transform) if graphic is not None else self.preview.set_transform_handler()
-            self.preview_error.SetLabel("")
+            self.preview_error.SetLabel(
+                self._variable_warning(str(settings.get("VariableTemplateText", "")))
+                if self._tool == "Variables" else ""
+            )
+            self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
             self.place_button.Enable()
         except ValueError as error:
             self._show_preview_error(error)
         except Exception as error:
             traceback.print_exc()
             self._show_preview_error(error)
+        side = "Bottom side · front-view mirror" if is_bottom(self.output_layer) else "Front side"
+        self.preview_status.SetLabel("{} · {}".format(side, LAYER_LABELS[self.output_layer]))
+
+    def _clear_artwork(self):
+        self.artwork = None
+        self.polys = []
+        self.stroke_polys = []
+        self.guide_polys = []
+        self._last_valid = None
+
+    def _show_empty_preview(self, message):
+        """Show guidance for a tool that has nothing to draw yet."""
+        self._clear_artwork()
+        self.preview.set_artwork((), (), (), self.output_layer)
+        self.preview.set_transform_handler()
+        self.preview_error.SetLabel(message)
+        self.preview_error.Wrap(max(240, self.preview.GetClientSize().width))
+        self.place_button.Disable()
+        self.place_button.Refresh(False)
         side = "Bottom side · front-view mirror" if is_bottom(self.output_layer) else "Front side"
         self.preview_status.SetLabel("{} · {}".format(side, LAYER_LABELS[self.output_layer]))
 

@@ -628,7 +628,10 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertIn("Pillow", requirements)
         self.assertIn("Brotli", requirements)
         self.assertIn("certifi", requirements)
-        self.assertNotIn("wxPython", requirements)
+        # Bundled wxPython satisfies this. It only installs a copy for macOS
+        # interpreters without one (issue #38), never on Linux or Windows.
+        wx_lines = [line for line in requirements.splitlines() if line.startswith("wxPython")]
+        self.assertEqual(['wxPython>=4.2,<5; sys_platform == "darwin"'], wx_lines)
 
     def test_pcm_builder_places_ipc_manifest_in_plugin_subdirectory(self):
         source = (ROOT / "pcm/build.py").read_text()
@@ -788,6 +791,7 @@ class IpcMigrationTests(unittest.TestCase):
             definition_id="existing-definition-id",
             locked=True,
         )
+        session.board.get_items_by_id = lambda _ids: [old]
         placed = _MinimalPlacement(session).place(
             artwork,
             {"format": "kobee-studio-composition", "legacy_settings": {}},
@@ -814,6 +818,7 @@ class IpcMigrationTests(unittest.TestCase):
             definition_id="existing-variable-definition",
             locked=True,
         )
+        session.board.get_items_by_id = lambda _ids: [old]
         placement = _MinimalPlacement(session)
         placement.build_variable_footprint = lambda *_args, **_kwargs: _PlacedFootprint()
         placed = placement.place_variable_text(
@@ -1210,6 +1215,46 @@ class IpcMigrationTests(unittest.TestCase):
         # One polygon for every target plus the metadata field.
         self.assertEqual(4, len(footprint.definition.items))
         self.assertEqual(METADATA_FIELD_NAME, footprint.definition.items[-1].name)
+
+    def test_ipc_entrypoint_appends_base_site_packages_when_wx_missing_in_venv(self):
+        import builtins
+        import sys
+        import types
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("test_kobee_ipc_mod", ROOT / "ipc_plugin/kobeestudio_ipc.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fake_wx = types.ModuleType("wx")
+        real_import = builtins.__import__
+        attempts = []
+
+        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "wx":
+                attempts.append(list(sys.path))
+                if "/fake/dist-packages" not in sys.path:
+                    raise ModuleNotFoundError("No module named 'wx'", name="wx")
+                return fake_wx
+            return real_import(name, globals, locals, fromlist, level)
+
+        saved_path = list(sys.path)
+        saved_wx = sys.modules.pop("wx", None)
+        try:
+            with (
+                mock.patch.object(sys, "prefix", "/tmp/kobee-venv"),
+                mock.patch.object(sys, "base_prefix", "/usr"),
+                mock.patch.object(module, "_base_site_packages", return_value=["/fake/dist-packages"]),
+                mock.patch.object(builtins, "__import__", side_effect=fake_import),
+            ):
+                loaded = module._ensure_wx()
+                self.assertIs(fake_wx, loaded)
+                self.assertEqual(2, len(attempts))
+                self.assertEqual("/fake/dist-packages", sys.path[-1])
+        finally:
+            sys.path[:] = saved_path
+            if saved_wx is not None:
+                sys.modules["wx"] = saved_wx
 
 
 if __name__ == "__main__":

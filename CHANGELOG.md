@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- Updating artwork keeps its current board position, rotation and lock state if
+  it was changed while Kobee Studio was open. If the original was deleted, Kobee
+  Studio now says so and offers to place the design as new artwork.
+- Opening Variables no longer logs a KiCad warning or shows the previous tool's
+  artwork. Invalid templates are explained beside the preview.
+  [#42](https://github.com/mrcpuddington/kobeestudio/issues/42)
+- Overlapping strokes in variable and script fonts are merged, which removes the
+  gaps seen in some Google Fonts.
+  [#41](https://github.com/mrcpuddington/kobeestudio/issues/41)
+- Characters missing from a typeface are named instead of silently left out.
+- Text formatting no longer removes brackets or slashes around a label such as
+  `(NC)`, works in Variables, and draws rounded overlines at every weight.
+- Variables now warns when a project value is missing or empty.
+- Reopening a wide-pitch connector keeps its text height instead of shrinking it
+  to the 2.54 mm limit.
+- Guidance text wraps to its panel, numbers sit centred in their fields, and
+  controls that had no effect in a tool are hidden.
+- Buttons act only on a complete click. Closing a message could previously make
+  the next click trigger the button used before it, including Board cleanup.
+- Ctrl+Enter now places artwork on macOS, and the shortcut no longer syncs
+  Project Data.
+- The PNG conversion window shows its sliders and preview key in full, and the
+  rotate handle stays visible for graphics with blank margins.
+- Restoring an empty backup file no longer erases your data. Damaged and
+  password-protected backups now show a message instead of failing silently, and
+  every backup Kobee creates can be restored.
+- The pin 1 marker no longer runs into the pin 1 label. Enclosure sizes are
+  unchanged.
+- Install wxPython on macOS when KiCad uses a Python without it, and show a
+  message if it is still unavailable.
+  [#38](https://github.com/mrcpuddington/kobeestudio/issues/38)
+- Fixed launching on Linux when the plugin environment cannot see the system
+  wxPython, and store window state under the XDG config directory. Thanks to
+  @omrfrkmll. [PR #39](https://github.com/mrcpuddington/kobeestudio/pull/39)
 - Fixed Project Data and its Settings page creating grouped controls with the
   wrong parent, which triggered wxWidgets warnings on Windows.
 - Fixed a false FontTools error for valid OpenType version 1 name tables with
