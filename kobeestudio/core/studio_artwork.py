@@ -525,8 +525,10 @@ def _legacy_knockout_regions(outer: Polygon, holes: Iterable[Polygon]) -> Tuple[
 
 def _content_offset(outer_size: Size, content_size: Size, style: DocumentStyle) -> Point:
     padding = style.shape.padding
-    left = -outer_size.width / 2.0 + padding.left
-    right = outer_size.width / 2.0 - padding.right
+    # Padding is measured from the inner edge of an outline.
+    border = 0.0 if style.shape.filled else style.shape.border_thickness_mm
+    left = -outer_size.width / 2.0 + border + padding.left
+    right = outer_size.width / 2.0 - border - padding.right
     top = -outer_size.height / 2.0 + padding.top
     bottom = outer_size.height / 2.0 - padding.bottom
     alignment = style.typography.alignment

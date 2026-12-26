@@ -16,11 +16,11 @@ from unittest.mock import patch
 
 import wx
 
-from kobeestudio.core.composition import DocumentStyle, ShapeStyle, Size, TypographyStyle
+from kobeestudio.core.composition import DocumentStyle, Padding, ShapeStyle, Size, TypographyStyle
 from kobeestudio.core.outline_union import resolve_overlaps, resolve_text_outlines
 from kobeestudio.core.pin_header import PIN1_MARKER_CLEARANCE_MM, PinHeaderSpec, layout_pin_header
 from kobeestudio.core.shape_geometry import polygon_bounds
-from kobeestudio.core.studio_artwork import TextVectorizer
+from kobeestudio.core.studio_artwork import TextVectorizer, render_header_artwork, render_label_artwork
 from kobeestudio.core.text_geometry import TextGeometry
 
 
@@ -110,6 +110,57 @@ class UnsupportedCharacterTests(unittest.TestCase):
     def test_formatting_markers_are_not_reported_as_characters(self):
         style = TypographyStyle(font_name="FreddySpark-Regular", height_mm=1.2)
         self.assertTrue(self.vectorizer.render("~{RST} V^{2}", style, inline_format=True).polygons)
+
+
+@unittest.skipUnless(wx.GetApp(), "run tools/run_tests.py to initialize wx")
+class OutlineClearanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vectorizer = TextVectorizer(TextGeometry().buzzard)
+
+    def style(self, border, alignment):
+        return DocumentStyle(
+            typography=TypographyStyle(
+                font_name="FreddySpark-Regular", height_mm=1.2, alignment=alignment),
+            shape=ShapeStyle(
+                padding=Padding(top=0.5, right=0.8, bottom=0.5, left=0.8),
+                filled=False, border_thickness_mm=border, corner_radius_mm=0.2),
+        )
+
+    def gaps(self, artwork):
+        """Free space between the content and the border's inner edge."""
+        stroke, = artwork.strokes
+        low, high = polygon_bounds((stroke.points,))
+        inner, outer = polygon_bounds(artwork.filled_polygons)
+        half = stroke.width_mm / 2.0
+        return (inner.x - low.x - half, high.x - outer.x - half,
+                inner.y - low.y - half, high.y - outer.y - half)
+
+    def test_label_keeps_its_padding_at_every_border_and_alignment(self):
+        for shape in ("rectangle", "rounded_rectangle", "pill", "chamfer"):
+            for alignment in ("left", "center", "right"):
+                for border in (0.15, 0.6, 2.0):
+                    with self.subTest(shape=shape, alignment=alignment, border=border):
+                        gaps = self.gaps(render_label_artwork(
+                            self.vectorizer, "ABC", self.style(border, alignment), "F.SilkS", shape=shape))
+                        for expected, gap in zip((0.8, 0.8, 0.5, 0.5), gaps):
+                            self.assertAlmostEqual(expected, gap, delta=0.02)
+
+    def test_connector_border_grows_outward(self):
+        for orientation, side in (("vertical", "left"), ("vertical", "right"),
+                                  ("horizontal", "above"), ("horizontal", "below")):
+            for alignment in ("left", "center", "right"):
+                reference = None
+                for border in (0.15, 0.6, 2.0):
+                    with self.subTest(orientation=orientation, side=side,
+                                      alignment=alignment, border=border):
+                        gaps = self.gaps(render_header_artwork(self.vectorizer, PinHeaderSpec(
+                            pin_count=3, pin_labels=("VCC", "GND", "SDA"), orientation=orientation,
+                            label_side=side, pin1_marker=True, style=self.style(border, alignment))))
+                        self.assertGreater(min(gaps), 0.0)
+                        reference = reference or gaps
+                        for expected, gap in zip(reference, gaps):
+                            self.assertAlmostEqual(expected, gap, delta=0.02)
 
 
 @unittest.skipUnless(wx.GetApp(), "run tools/run_tests.py to initialize wx")

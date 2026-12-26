@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional, Sequence, Tuple
 
 from ..core.composition import ShapeObject
-from ..core.shape_geometry import Point, Polygon, polygon_bounds, shape_contour
+from ..core.shape_geometry import Point, Polygon, inset_polygon, polygon_bounds, shape_contour
 from ..core.studio_artwork import StudioArtwork, StrokePath
 from ..core.transforms import SUPPORTED_OUTPUT_LAYERS, is_bottom
 from .ipc_session import IpcSession, IpcUnavailableError
@@ -375,9 +375,10 @@ class IpcArtworkPlacement:
                         shape.size,
                         container_artwork.document.style.shape,
                     )
+                    border = max(0.01, container_artwork.document.style.shape.border_thickness_mm)
                     outline = StudioArtwork(
                         (),
-                        (StrokePath(contour, max(0.01, container_artwork.document.style.shape.border_thickness_mm)),),
+                        (StrokePath(inset_polygon(contour, border / 2.0) or contour, border),),
                         (),
                         container_artwork.document,
                     )

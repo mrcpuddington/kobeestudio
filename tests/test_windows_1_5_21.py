@@ -86,6 +86,7 @@ class PaintingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = wx.App.Get() or wx.App(False)
 
+    @unittest.skipUnless(sys.platform == "win32", "Needs the immediate repaint that Windows gives")
     def test_buffered_painting_reaches_the_window(self):
         frame = wx.Frame(None, size=(200, 120))
         self.addCleanup(frame.Destroy)
@@ -106,6 +107,7 @@ class PaintingTests(unittest.TestCase):
         self.assertEqual([True], list(set(fonts)))
         self.assertEqual((12, 200, 34), wx.ClientDC(panel).GetPixel(20, 20).Get(False))
 
+    @unittest.skipUnless(sys.platform == "win32", "Needs the immediate repaint that Windows gives")
     def test_buffered_painting_ignores_a_moved_origin(self):
         frame = wx.Frame(None, size=(300, 200))
         self.addCleanup(frame.Destroy)

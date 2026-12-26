@@ -23,7 +23,7 @@ from .composition import (
     TextObject,
     TypographyStyle,
 )
-from .shape_geometry import Polygon, ShapeGeometry, polygon_bounds, render_shape, shape_contour, transform_geometry
+from .shape_geometry import Polygon, ShapeGeometry, inset_polygon, polygon_bounds, render_shape, shape_contour, transform_geometry
 from .transforms import (
     BOTTOM_COPPER,
     FRONT_COPPER,
@@ -580,6 +580,13 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
         if negative_side
         else far_text_edge + label_outer_padding
     )
+    # An outline is drawn inside the enclosure edge. Reserve its full width so
+    # a thicker border grows outward instead of covering labels and openings.
+    border = 0.0 if spec.style.shape.filled else spec.style.shape.border_thickness_mm
+    axis_min -= border
+    axis_max += border
+    cross_min -= border
+    cross_max += border
     # A fixed cross-axis rail dimension makes a predictable block around a
     # connector.  The free room is intentionally placed between connector and
     # text so the labels remain aligned at the outer edge (right-aligned for
@@ -588,10 +595,10 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
     if spec.rail_cross_size_mm > natural_cross_size:
         if negative_side:
             cross_min = cross_max - spec.rail_cross_size_mm
-            far_text_edge = cross_min + label_outer_padding
+            far_text_edge = cross_min + border + label_outer_padding
         else:
             cross_max = cross_min + spec.rail_cross_size_mm
-            far_text_edge = cross_max - label_outer_padding
+            far_text_edge = cross_max - border - label_outer_padding
     cross_size = max(0.001, cross_max - cross_min)
     axis_centre = (axis_min + axis_max) / 2.0
     axis_size = max(0.001, axis_max - axis_min)
@@ -716,8 +723,10 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
         translation=keepout_centre,
     )
     connector_keepout = keepout_geometry.regions[0].outer
+    # The marker sits inside the border, not underneath it.
+    marker_outline = inset_polygon(rail.regions[0].outer, border) or rail.regions[0].outer
     marker = _pin1_marker(
-        spec, pin_centres[0], label_centres[0], sizes[0], rail.regions[0].outer, cross_size
+        spec, pin_centres[0], label_centres[0], sizes[0], marker_outline, cross_size - 2.0 * border
     ) if spec.pin1_marker else None
 
     return HeaderLayout(

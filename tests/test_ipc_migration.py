@@ -1170,6 +1170,13 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual("${KOBEE_REVISION}", texts[0].value)
         # One outlined polygon + one native text item + Kobee metadata.
         self.assertEqual(3, len(footprint.definition.items))
+        # The outline stays inside the size shown in the preview.
+        outline = footprint.definition.shapes[0].polygons[0].outline
+        xs = [node.point.x for node in outline]
+        ys = [node.point.y for node in outline]
+        stroke = 0.25
+        self.assertAlmostEqual(14.0, (max(xs) - min(xs)) / 1e6 + stroke, delta=0.01)
+        self.assertAlmostEqual(4.0, (max(ys) - min(ys)) / 1e6 + stroke, delta=0.01)
 
     @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
     def test_real_kicad_python_wrappers_build_an_ipc_footprint(self):

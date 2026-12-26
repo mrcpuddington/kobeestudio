@@ -11,6 +11,10 @@
 - Overlapping strokes in variable and script fonts are merged, which removes the
   gaps seen in some Google Fonts.
   [#41](https://github.com/mrcpuddington/kobeestudio/issues/41)
+- Outlines keep clear of the text at every thickness. Left- and right-aligned
+  labels and all connector labels now grow outward instead of letting the border
+  cover the text, and thick borders no longer distort small rounded corners.
+  Outlined connector labels become larger by the border width when next updated.
 - Characters missing from a typeface are named instead of silently left out.
 - Text formatting no longer removes brackets or slashes around a label such as
   `(NC)`, works in Variables, and draws rounded overlines at every weight.

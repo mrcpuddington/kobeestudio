@@ -418,41 +418,79 @@ def _line_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Optional[P
 
 
 def inset_polygon(polygon: Polygon, distance: float) -> Polygon:
-    """Inset a simple contour using mitred intersections of shifted edges."""
+    """Inset a simple contour using mitred intersections of shifted edges.
+
+    Edges that are used up before ``distance`` is reached, such as the short
+    segments of a corner arc smaller than the inset, are dropped so their
+    neighbours meet directly. Keeping them would fold the corner over itself.
+    """
     if distance <= 0:
         return polygon
     if len(polygon) < 3:
         return ()
 
     orientation = 1.0 if _signed_area(polygon) > 0 else -1.0
-    shifted_edges = []
+    # Each edge keeps its start point, unit direction and inward normal.
+    edges = []
     for index, start in enumerate(polygon):
         end = polygon[(index + 1) % len(polygon)]
         dx, dy = end.x - start.x, end.y - start.y
         length = math.hypot(dx, dy)
         if length <= 1e-12:
             continue
-        normal_x = orientation * (-dy / length) * distance
-        normal_y = orientation * (dx / length) * distance
-        shifted_edges.append(
-            (Point(start.x + normal_x, start.y + normal_y), Point(end.x + normal_x, end.y + normal_y))
+        dx, dy = dx / length, dy / length
+        edges.append((start, Point(dx, dy), Point(-orientation * dy, orientation * dx)))
+
+    def corners(amount: float) -> Tuple[Point, ...]:
+        shifted = []
+        for start, direction, normal in edges:
+            first = Point(start.x + normal.x * amount, start.y + normal.y * amount)
+            shifted.append((first, Point(first.x + direction.x, first.y + direction.y)))
+        result = []
+        for index, current in enumerate(shifted):
+            previous = shifted[index - 1]
+            crossing = _line_intersection(previous[0], previous[1], current[0], current[1])
+            result.append(current[0] if crossing is None else crossing)
+        return tuple(result)
+
+    def lengths(points: Sequence[Point]) -> Tuple[float, ...]:
+        return tuple(
+            (points[(index + 1) % len(points)].x - points[index].x) * direction.x
+            + (points[(index + 1) % len(points)].y - points[index].y) * direction.y
+            for index, (_start, direction, _normal) in enumerate(edges)
         )
-    if len(shifted_edges) < 3:
-        return ()
 
-    result = []
-    for index, current in enumerate(shifted_edges):
-        previous = shifted_edges[index - 1]
-        intersection = _line_intersection(previous[0], previous[1], current[0], current[1])
-        if intersection is None:
-            intersection = current[0]
-        result.append(intersection)
+    while True:
+        if len(edges) < 3:
+            return ()
+        inset = corners(distance)
+        after = lengths(inset)
+        if min(after) >= -1e-9:
+            break
+        # Remove the edge that vanishes first, then measure its neighbours
+        # again because they now extend to a new corner.
+        before = lengths(corners(0.0))
+        edges.pop(
+            min(
+                (index for index, length in enumerate(after) if length < -1e-9),
+                key=lambda index: before[index] / max(before[index] - after[index], 1e-12),
+            )
+        )
 
-    inset = tuple(result)
     if abs(_signed_area(inset)) < 1e-9:
         return ()
     minimum, maximum = polygon_bounds((inset,))
     if maximum.x <= minimum.x or maximum.y <= minimum.y:
+        return ()
+    # Opposite sides that have passed each other leave no real interior.
+    low, high = polygon_bounds((polygon,))
+    reach = distance - 1e-6
+    if (
+        minimum.x < low.x + reach
+        or minimum.y < low.y + reach
+        or maximum.x > high.x - reach
+        or maximum.y > high.y - reach
+    ):
         return ()
     return inset
 
