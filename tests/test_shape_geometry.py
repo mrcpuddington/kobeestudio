@@ -192,6 +192,33 @@ class ShapeGeometryTests(unittest.TestCase):
                         all(math.isfinite(point.x) and math.isfinite(point.y) for point in contour)
                     )
 
+    def test_custom_ends_draw_one_clean_outline(self):
+        caps = ("square", "rounded", "chamfered", "point", "notch", "skew_forward", "skew_back")
+
+        def side(a, b, c):
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+        for start, end in ((start, end) for start in caps for end in caps):
+            for size in (Size(10.0, 3.0), Size(3.0, 8.0)):
+                with self.subTest(start=start, end=end, size=size):
+                    contour = shape_contour(
+                        "custom_ends", size,
+                        ShapeStyle(start_cap=start, end_cap=end, feature_size_mm=2.0),
+                    )
+                    self.assertEqual(size, size_from_polygons((contour,)))
+                    edges = [(point, contour[(i + 1) % len(contour)]) for i, point in enumerate(contour)]
+                    for i, (a, b) in enumerate(edges):
+                        # A line that doubles back leaves a stray stroke.
+                        after = edges[(i + 1) % len(edges)][1]
+                        dot = (b.x - a.x) * (after.x - b.x) + (b.y - a.y) * (after.y - b.y)
+                        self.assertFalse(abs(side(a, b, after)) < 1e-9 and dot < 0)
+                        for c, d in edges[i + 2:]:
+                            crosses = (
+                                side(a, b, c) * side(a, b, d) < -1e-9
+                                and side(c, d, a) * side(c, d, b) < -1e-9
+                            )
+                            self.assertFalse(crosses)
+
     def test_matching_skew_ends_have_parallel_slopes(self):
         for skew in ("skew_forward", "skew_back"):
             with self.subTest(skew=skew):

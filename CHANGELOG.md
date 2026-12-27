@@ -17,6 +17,10 @@
   Outlined connector labels become larger by the border width when next updated.
 - Tab and Flag shapes no longer cut into the text. They now leave room for their
   own step or notch, so these labels become larger when next updated.
+- Other shapes no longer cut into the text of tall or multi-line labels. A label
+  grows only when its text would be cut; all others keep their size.
+- Outlined Skew left and Skew right labels no longer draw a stray line past the
+  left corner. Rounded and Chamfered ends draw correctly on narrow or short labels.
 - Characters missing from a typeface are named instead of silently left out.
 - Text formatting no longer removes brackets or slashes around a label such as
   `(NC)`, works in Variables, and draws rounded overlines at every weight.

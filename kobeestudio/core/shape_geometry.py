@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from .composition import CompositionDocument, Padding, Point, ShapeObject, ShapeStyle, Size
@@ -11,6 +11,7 @@ from .transforms import is_bottom
 
 
 Polygon = Tuple[Point, ...]
+ROW_MARGIN = 1e-6
 
 
 @dataclass(frozen=True)
@@ -133,25 +134,29 @@ def _custom_ends(
         width / 2.0,
     )
 
-    def join_x(style: str) -> float:
-        return radius if style == "rounded" else feature if style in ("chamfered", "point") else 0.0
-
     def right_cap(style: str) -> Tuple[Point, ...]:
         if style == "rounded":
+            # A shape taller than it is wide gets two rounded corners joined by
+            # a straight side instead of one half circle.
             centre_x = half_width - radius
-            return tuple(
-                Point(
-                    centre_x + radius * math.cos(math.radians(-90.0 + 180.0 * index / segments_per_cap)),
-                    radius * math.sin(math.radians(-90.0 + 180.0 * index / segments_per_cap)),
-                )
-                for index in range(segments_per_cap + 1)
-            )
+            middle = segments_per_cap // 2
+            points = []
+            for index in range(segments_per_cap + 1):
+                angle = math.radians(-90.0 + 180.0 * index / segments_per_cap)
+                x, y = centre_x + radius * math.cos(angle), radius * math.sin(angle)
+                straight = half_height - radius
+                if index <= middle:
+                    points.append(Point(x, y - straight))
+                if index > middle or (index == middle and straight > 0.0):
+                    points.append(Point(x, y + straight))
+            return tuple(points)
         if style == "chamfered":
+            cut = min(feature, half_height)
             return (
-                Point(half_width - feature, -half_height),
-                Point(half_width, -half_height + feature),
-                Point(half_width, half_height - feature),
-                Point(half_width - feature, half_height),
+                Point(half_width - cut, -half_height),
+                Point(half_width, -half_height + cut),
+                Point(half_width, half_height - cut),
+                Point(half_width - cut, half_height),
             )
         if style == "point":
             return (
@@ -177,15 +182,9 @@ def _custom_ends(
             )
         return (Point(half_width, -half_height), Point(half_width, half_height))
 
-    start_inset = join_x(start_cap)
-    end_inset = join_x(end_cap)
-    points = [Point(-half_width + start_inset, -half_height)]
-    for point in right_cap(end_cap):
-        if point != points[-1]:
-            points.append(point)
-    start_bottom = Point(-half_width + start_inset, half_height)
-    if points[-1] != start_bottom:
-        points.append(start_bottom)
+    # Both caps run between the top and bottom edges, so together they are the
+    # whole outline. An extra corner here would draw a stray line past a skew.
+    points = list(right_cap(end_cap))
     # Mirroring a diagonal cap reverses its screen-facing slash direction.
     # Swap the stored skew ID on the left edge so selecting one skew style for
     # both ends produces parallel edges (// or \\), rather than a chevron.
@@ -513,6 +512,141 @@ def feature_room(shape: str, height: float, style: ShapeStyle) -> Padding:
             feature += style.border_thickness_mm * (slope - 1.0)
         return Padding(left=feature, right=feature)
     return Padding()
+
+
+def _row_limits(contour: Polygon, y: float) -> Tuple[float, float]:
+    """Return the left and right edges of a contour along one horizontal row."""
+    # Stay just inside the top and bottom edges, where rounding could otherwise
+    # leave a row with only one of its two crossings.
+    low, high = min(point.y for point in contour), max(point.y for point in contour)
+    y = min(max(y, low + ROW_MARGIN), high - ROW_MARGIN)
+    crossings = []
+    for index, start in enumerate(contour):
+        end = contour[(index + 1) % len(contour)]
+        if start.y != end.y and min(start.y, end.y) <= y <= max(start.y, end.y):
+            crossings.append(start.x + (y - start.y) * (end.x - start.x) / (end.y - start.y))
+    return min(crossings), max(crossings)
+
+
+def _box_limits(contour: Polygon, top: float, bottom: float) -> Tuple[float, float]:
+    """Return the left and right edges that are free along a whole band of rows."""
+    # Content may rest exactly on an edge, which is not a cut.
+    top, bottom = top + ROW_MARGIN, bottom - ROW_MARGIN
+    # Contours are straight between their corners, so only those rows matter.
+    rows = [top, bottom] + [point.y for point in contour if top < point.y < bottom]
+    limits = [_row_limits(contour, row) for row in rows]
+    return max(limit[0] for limit in limits), min(limit[1] for limit in limits)
+
+
+def _is_cut(contour: Polygon, polygons: Iterable[Polygon], offset: Point, content_size: Size) -> bool:
+    """Whether a contour crosses any of the placed polygons."""
+    left, right = _box_limits(
+        contour, offset.y - content_size.height / 2.0, offset.y + content_size.height / 2.0
+    )
+    left, right = left - offset.x - 1e-6, right - offset.x + 1e-6
+    corners = sorted({point.y - offset.y for point in contour})
+    rows = {}
+    for polygon in polygons:
+        for index, start in enumerate(polygon):
+            end = polygon[(index + 1) % len(polygon)]
+            if min(start.x, end.x) >= left and max(start.x, end.x) <= right:
+                continue
+            points = [start]
+            for y in corners:
+                if min(start.y, end.y) < y < max(start.y, end.y):
+                    x = start.x + (y - start.y) * (end.x - start.x) / (end.y - start.y)
+                    points.append(Point(x, y))
+            for point in points:
+                if point.y not in rows:
+                    inward = -ROW_MARGIN if point.y > 0.0 else ROW_MARGIN
+                    rows[point.y] = _row_limits(contour, point.y + offset.y + inward)
+                low, high = rows[point.y]
+                if point.x + offset.x < low - 1e-6 or point.x + offset.x > high + 1e-6:
+                    return True
+    return False
+
+
+def fit_shape(
+    shape_object: ShapeObject,
+    style: ShapeStyle,
+    content_size: Size,
+    alignment: str,
+    text_polygons: Sequence[Polygon],
+) -> Tuple[ShapeGeometry, Point]:
+    """Render a shape around its content and return the content's position.
+
+    Rounded, sloping and notched ends reach into the padding. The shape only
+    grows when they would cut the text, so other artwork keeps its size.
+    ``text_polygons`` are centred on the content, like ``content_size``.
+    """
+    geometry = render_shape(shape_object, style, content_size)
+    padding = style.padding
+    # Padding is measured from the inner edge of an outline.
+    border = 0.0 if style.filled else style.border_thickness_mm
+
+    def place(left: float, right: float) -> float:
+        if alignment == "left":
+            return left + content_size.width / 2.0
+        if alignment == "right":
+            return right - content_size.width / 2.0
+        return (left + right) / 2.0
+
+    def visible(contour: Polygon) -> Polygon:
+        return inset_polygon(contour, border) or contour
+
+    outer = geometry.outer_size
+    # Keep clear of the step in a tab and the notch in a flag.
+    room = feature_room(shape_object.shape, outer.height, style)
+    offset = Point(
+        place(
+            -outer.width / 2.0 + border + room.left + padding.left,
+            outer.width / 2.0 - border - room.right - padding.right,
+        ),
+        (room.top + padding.top - padding.bottom) / 2.0,
+    )
+    contour = geometry.regions[0].outer
+    if not text_polygons or not _is_cut(visible(contour), text_polygons, offset, content_size):
+        return geometry, offset
+
+    # Leave half of the smallest padding clear at the tightest point.
+    gap = min(padding.top, padding.right, padding.bottom, padding.left) / 2.0
+    half_height = content_size.height / 2.0
+
+    def free(size: Size) -> Tuple[float, float]:
+        shape = shape_contour(shape_object.shape, size, style)
+        shape = inset_polygon(shape, border + gap) or visible(shape)
+        return _box_limits(shape, offset.y - half_height, offset.y + half_height)
+
+    if shape_object.shape == "circle":
+        # The polygon lies slightly inside a true circle.
+        radius = math.hypot(content_size.width / 2.0, abs(offset.y) + half_height)
+        diameter = max(outer.width, 2.0 * 1.005 * (radius + border + gap))
+        outer = Size(diameter, diameter)
+    else:
+        # Measure the ends on a shape wide enough for their full depth.
+        wide = Size(
+            content_size.width + 4.0 * (outer.width + outer.height + style.feature_size_mm),
+            outer.height,
+        )
+        left, right = free(wide)
+        needed = (
+            max(left + wide.width / 2.0, border + padding.left)
+            + content_size.width
+            + max(wide.width / 2.0 - right, border + padding.right)
+        )
+        outer = Size(max(outer.width, needed), outer.height)
+    left, right = free(outer)
+    left = max(left, -outer.width / 2.0 + border + padding.left)
+    right = min(right, outer.width / 2.0 - border - padding.right)
+    if right - left < content_size.width:
+        # A circle has no straight ends, so its padding can overlap the text.
+        left, right = free(outer)
+    offset = Point(place(left, right), offset.y)
+    fitted = replace(
+        shape_object,
+        size=Size(outer.width - 2.0 * border, outer.height - 2.0 * border),
+    )
+    return render_shape(fitted, style, content_size), offset
 
 
 def render_shape(shape_object: ShapeObject, style: ShapeStyle, content_size: Size = Size()) -> ShapeGeometry:

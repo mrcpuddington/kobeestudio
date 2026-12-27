@@ -63,7 +63,7 @@ class StudioArtworkTests(unittest.TestCase):
         padding = Padding(top=0.5, right=0.8, bottom=0.5, left=0.8)
         for shape, feature, filled, border, alignment, text, minimum in product(
             ("flag-left", "flag-right", "tab"), (0.0, 0.75, 4.0), (True, False), (0.15, 0.6),
-            ("left", "center", "right"), ("I", "LABEL", "ONE\nTWO\nTHREE"), (0.0, 9.0),
+            ("left", "center", "right"), ("I", "ONE\nTWO\nTHREE"), (0.0, 9.0),
         ):
             with self.subTest(shape=shape, feature=feature, filled=filled, border=border,
                               alignment=alignment, text=text, minimum=minimum):
@@ -96,6 +96,58 @@ class StudioArtworkTests(unittest.TestCase):
                     x = left + (right - left) * step / 20
                     self.assertTrue(_point_in_polygon(Point(x, top), contour))
                     self.assertTrue(_point_in_polygon(Point(x, bottom), contour))
+
+    def test_shapes_grow_only_when_they_would_cut_the_text(self):
+        from itertools import product
+        from kobeestudio.core.shape_geometry import inset_polygon, render_shape, shape_contour
+
+        ends = ("rounded", "chamfered", "point", "notch", "skew_forward", "skew_back")
+        shapes = ("circle", "rounded_rectangle", "pill", "pointer", "chamfer", "hexagon")
+        shapes += tuple("custom_ends:" + end for end in ends)
+        texts = {"LABEL": 0.75, "ONE\nTWO\nTHREE": 2.0, "I\nI\nI": 2.0}
+        for shape, filled, alignment, text in product(
+            shapes, (True, False), ("left", "center", "right"), texts
+        ):
+            with self.subTest(shape=shape, filled=filled, alignment=alignment, text=text):
+                kind, _, end = shape.partition(":")
+                style = DocumentStyle(
+                    typography=TypographyStyle(height_mm=1.2, alignment=alignment),
+                    shape=ShapeStyle(
+                        padding=Padding(top=0.5, right=0.8, bottom=0.5, left=0.8),
+                        feature_size_mm=texts[text], corner_radius_mm=texts[text],
+                        border_thickness_mm=0.2, filled=filled, inverted=False,
+                        start_cap=end or "square", end_cap=end or "square",
+                    ),
+                )
+                artwork = render_label_artwork(self.vectorizer, text, style, "F.SilkS", shape=kind)
+                plain = render_label_artwork(self.vectorizer, text, style, "F.SilkS", shape=None)
+                outline = next(item for item in artwork.document.objects if isinstance(item, ShapeObject))
+                contour = shape_contour(kind, outline.size, style.shape)
+                letters = artwork.filled_polygons[1:] if filled else artwork.filled_polygons
+                if not filled:
+                    contour = inset_polygon(contour, 0.2)
+                for polygon in letters:
+                    for index, start in enumerate(polygon):
+                        end_point = polygon[(index + 1) % len(polygon)]
+                        middle = Point((start.x + end_point.x) / 2, (start.y + end_point.y) / 2)
+                        self.assertTrue(_point_in_polygon(start, contour))
+                        self.assertTrue(_point_in_polygon(middle, contour))
+                if text == "LABEL" and alignment == "center":
+                    usual = render_shape(ShapeObject("shape", kind), style.shape, plain.document.size)
+                    self.assertEqual(usual.outer_size, outline.size)
+
+    def test_zero_padding_does_not_stretch_a_label(self):
+        # Text resting exactly on the edge is not cut by it.
+        for shape, filled in (("rectangle", False), ("chamfer", False), ("tab", False), ("rectangle", True)):
+            with self.subTest(shape=shape, filled=filled):
+                style = DocumentStyle(shape=ShapeStyle(
+                    padding=Padding(), feature_size_mm=0.0, border_thickness_mm=0.6, filled=filled,
+                ))
+                text = "WIDE LABEL TEXT\nI"
+                artwork = render_label_artwork(self.vectorizer, text, style, "F.SilkS", shape=shape)
+                plain = render_label_artwork(self.vectorizer, text, style, "F.SilkS", shape=None)
+                border = 0.0 if filled else 1.2
+                self.assertAlmostEqual(plain.document.size.width + border, artwork.document.size.width)
 
     def test_large_header_uses_compact_simple_regions(self):
         spec = PinHeaderSpec(

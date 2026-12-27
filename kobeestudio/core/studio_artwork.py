@@ -28,10 +28,9 @@ from .machine_codes import render_machine_code
 from .pin_header import HeaderLayout, PinHeaderSpec, layout_pin_header
 from .shape_geometry import (
     Polygon,
-    feature_room,
+    fit_shape,
     inset_polygon,
     polygon_bounds,
-    render_shape,
     shape_contour,
 )
 from .transforms import SUPPORTED_OUTPUT_LAYERS, is_bottom
@@ -524,26 +523,6 @@ def _legacy_knockout_regions(outer: Polygon, holes: Iterable[Polygon]) -> Tuple[
         return _knockout_tiles(outer, contours)
 
 
-def _content_offset(shape: str, outer_size: Size, content_size: Size, style: DocumentStyle) -> Point:
-    padding = style.shape.padding
-    # Padding is measured from the inner edge of an outline.
-    border = 0.0 if style.shape.filled else style.shape.border_thickness_mm
-    # Keep clear of the step in a tab and the notch in a flag.
-    room = feature_room(shape, outer_size.height, style.shape)
-    left = -outer_size.width / 2.0 + border + room.left + padding.left
-    right = outer_size.width / 2.0 - border - room.right - padding.right
-    top = -outer_size.height / 2.0 + room.top + padding.top
-    bottom = outer_size.height / 2.0 - padding.bottom
-    alignment = style.typography.alignment
-    if alignment == "left":
-        x = left + content_size.width / 2.0
-    elif alignment == "right":
-        x = right - content_size.width / 2.0
-    else:
-        x = (left + right) / 2.0
-    return Point(x, (top + bottom) / 2.0)
-
-
 def _shape_layers(
     outer: Polygon,
     text_polygons: Sequence[Polygon],
@@ -830,8 +809,9 @@ def render_label_artwork(
         size=Size(max(0.0, minimum_width_mm), max(0.0, minimum_height_mm)),
         content_ids=tuple(item.object_id for item in objects),
     )
-    geometry = render_shape(shape_object, style.shape, content_size)
-    offset = _content_offset(shape, geometry.outer_size, content_size, style)
+    geometry, offset = fit_shape(
+        shape_object, style.shape, content_size, style.typography.alignment, content_polygons
+    )
     content_polygons = tuple(_translate_polygon(polygon, offset) for polygon in content_polygons)
     filled, strokes = _shape_layers(geometry.regions[0].outer, content_polygons, style)
     placed_objects_list = []
@@ -1211,8 +1191,17 @@ def render_component_callout_artwork(
         shape=spec.shape,
         size=Size(spec.minimum_width_mm, spec.minimum_height_mm),
     )
-    outer_geometry = render_shape(outer_object, spec.style.shape, content_size)
-    content_offset = _content_offset(spec.shape, outer_geometry.outer_size, content_size, spec.style)
+    outer_geometry, content_offset = fit_shape(
+        outer_object,
+        spec.style.shape,
+        content_size,
+        spec.style.typography.alignment,
+        tuple(
+            _translate_polygon(polygon, centre)
+            for artwork, centre in zip(text_artworks, text_centres)
+            for polygon in artwork.filled_polygons
+        ),
+    )
     component_centres = [
         Point(item.x + content_offset.x, item.y + content_offset.y)
         for item in component_centres
