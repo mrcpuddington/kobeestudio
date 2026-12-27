@@ -69,6 +69,30 @@ class ComponentCalloutTests(unittest.TestCase):
         self.assertTrue({"sot23", "soic8", "qfn32_5", "tactile_6"}.issubset(preset_ids))
         self.assertTrue(all(item.width_mm > 0 and item.height_mm > 0 for item in COMPONENT_PRESETS))
 
+    def test_shapes_stay_clear_of_the_component(self):
+        from itertools import product
+        from kobeestudio.core.shape_geometry import inset_polygon, shape_contour
+
+        shapes = ("rounded_rectangle", "circle", "pill", "pointer", "flag", "tab", "chamfer", "hexagon")
+        for shape, position, filled in product(shapes, ("left", "right", "above", "below"), (True, False)):
+            with self.subTest(shape=shape, position=position, filled=filled):
+                style = DocumentStyle(shape=ShapeStyle(
+                    padding=Padding.symmetric(0.4, 0.4), feature_size_mm=2.0, corner_radius_mm=0.2,
+                    border_thickness_mm=0.2, filled=filled, inverted=filled,
+                ))
+                artwork = render_component_callout_artwork(self.vectorizer, self.spec(
+                    title="LED", subtitle="", shape=shape, style=style, component_position=position,
+                    component_width_mm=5.0, component_height_mm=5.0, cutout_shape="rectangle",
+                    component_to_text_gap_mm=1.0, minimum_width_mm=0.0, minimum_height_mm=0.0,
+                ))
+                outline = next(item for item in artwork.document.objects if item.object_id == "shape.background")
+                contour = shape_contour(shape, outline.size, style.shape)
+                if not filled:
+                    contour = inset_polygon(contour, 0.2)
+                contour = [Point(p.x + outline.position.x, p.y + outline.position.y) for p in contour]
+                for corner in artwork.guides[0]:
+                    self.assertTrue(_point_in_polygon(corner, contour))
+
     def test_title_and_subtitle_keep_independent_typography(self):
         artwork = render_label_artwork(
             self.vectorizer,

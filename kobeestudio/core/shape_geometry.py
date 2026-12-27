@@ -571,13 +571,14 @@ def fit_shape(
     style: ShapeStyle,
     content_size: Size,
     alignment: str,
-    text_polygons: Sequence[Polygon],
+    kept_polygons: Sequence[Polygon],
 ) -> Tuple[ShapeGeometry, Point]:
     """Render a shape around its content and return the content's position.
 
     Rounded, sloping and notched ends reach into the padding. The shape only
-    grows when they would cut the text, so other artwork keeps its size.
-    ``text_polygons`` are centred on the content, like ``content_size``.
+    grows when they would cut ``kept_polygons``, so other artwork keeps its
+    size. Those are the text and any component clear areas, centred on the
+    content like ``content_size``.
     """
     geometry = render_shape(shape_object, style, content_size)
     padding = style.padding
@@ -605,7 +606,7 @@ def fit_shape(
         (room.top + padding.top - padding.bottom) / 2.0,
     )
     contour = geometry.regions[0].outer
-    if not text_polygons or not _is_cut(visible(contour), text_polygons, offset, content_size):
+    if not kept_polygons or not _is_cut(visible(contour), kept_polygons, offset, content_size):
         return geometry, offset
 
     # Leave half of the smallest padding clear at the tightest point.

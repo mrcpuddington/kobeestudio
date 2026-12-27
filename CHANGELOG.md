@@ -19,6 +19,8 @@
   own step or notch, so these labels become larger when next updated.
 - Other shapes no longer cut into the text of tall or multi-line labels. A label
   grows only when its text would be cut; all others keep their size.
+- Component callout and array shapes no longer cross the component's clear area.
+  They too grow only when needed.
 - Outlined Skew left and Skew right labels no longer draw a stray line past the
   left corner. Rounded and Chamfered ends draw correctly on narrow or short labels.
 - Characters missing from a typeface are named instead of silently left out.

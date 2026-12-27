@@ -1191,6 +1191,8 @@ def render_component_callout_artwork(
         shape=spec.shape,
         size=Size(spec.minimum_width_mm, spec.minimum_height_mm),
     )
+    base_cutout = _component_cutout_contour(spec)
+    # The shape has to stay clear of the component as well as the text.
     outer_geometry, content_offset = fit_shape(
         outer_object,
         spec.style.shape,
@@ -1200,7 +1202,8 @@ def render_component_callout_artwork(
             _translate_polygon(polygon, centre)
             for artwork, centre in zip(text_artworks, text_centres)
             for polygon in artwork.filled_polygons
-        ),
+        )
+        + tuple(_translate_polygon(base_cutout, centre) for centre in component_centres),
     )
     component_centres = [
         Point(item.x + content_offset.x, item.y + content_offset.y)
@@ -1231,7 +1234,6 @@ def render_component_callout_artwork(
     cutouts = []
     placed_objects = []
     guide_objects = []
-    base_cutout = _component_cutout_contour(spec)
     for index, (artwork, text_centre, component_centre) in enumerate(
         zip(text_artworks, text_centres, component_centres)
     ):
