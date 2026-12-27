@@ -15,6 +15,8 @@
   labels and all connector labels now grow outward instead of letting the border
   cover the text, and thick borders no longer distort small rounded corners.
   Outlined connector labels become larger by the border width when next updated.
+- Tab and Flag shapes no longer cut into the text. They now leave room for their
+  own step or notch, so these labels become larger when next updated.
 - Characters missing from a typeface are named instead of silently left out.
 - Text formatting no longer removes brackets or slashes around a label such as
   `(NC)`, works in Variables, and draws rounded overlines at every weight.

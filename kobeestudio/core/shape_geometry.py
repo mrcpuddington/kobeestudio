@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
-from .composition import CompositionDocument, Point, ShapeObject, ShapeStyle, Size
+from .composition import CompositionDocument, Padding, Point, ShapeObject, ShapeStyle, Size
 from .transforms import is_bottom
 
 
@@ -495,6 +495,26 @@ def inset_polygon(polygon: Polygon, distance: float) -> Polygon:
     return inset
 
 
+def feature_room(shape: str, height: float, style: ShapeStyle) -> Padding:
+    """Return the room a shape's own step or notch takes from each side.
+
+    ``height`` is the full outer height. Other shapes need no extra room.
+    """
+    feature = max(0.0, style.feature_size_mm)
+    if feature == 0.0 or height <= 0.0:
+        return Padding()
+    if shape == "tab":
+        return Padding(top=min(feature, height / 2.0))
+    if shape == "flag":
+        feature = min(feature, height)
+        if not style.filled:
+            # A border measured along the row is wider on the sloping ends.
+            slope = math.hypot(feature, height / 2.0) / (height / 2.0)
+            feature += style.border_thickness_mm * (slope - 1.0)
+        return Padding(left=feature, right=feature)
+    return Padding()
+
+
 def render_shape(shape_object: ShapeObject, style: ShapeStyle, content_size: Size = Size()) -> ShapeGeometry:
     """Render one shape around measured content without any KiCad dependency."""
     padded = content_box(content_size, style)
@@ -508,11 +528,19 @@ def render_shape(shape_object: ShapeObject, style: ShapeStyle, content_size: Siz
     # Outline strokes are centred on their path. Reserve a full border width
     # on every side so the inner stroke edge respects the chosen text padding
     # rather than creeping into the artwork as the border grows.
-    if not style.filled and (content_size.width > 0.0 or content_size.height > 0.0):
-        border = style.border_thickness_mm
+    if content_size.width > 0.0 or content_size.height > 0.0:
+        border = 0.0 if style.filled else style.border_thickness_mm
+        needed = Size(padded.size.width + 2.0 * border, padded.size.height + 2.0 * border)
+        outer_height = outer_size.height + 2.0 * border
+        if shape_object.shape == "tab":
+            # The step takes at most half of the height, so a deep one needs
+            # no more room than the body itself.
+            step = min(max(0.0, style.feature_size_mm), needed.height)
+            outer_height = max(outer_height, needed.height + step)
+        room = feature_room(shape_object.shape, outer_height, style)
         outer_size = Size(
-            outer_size.width + 2.0 * border,
-            outer_size.height + 2.0 * border,
+            max(outer_size.width + 2.0 * border, needed.width + room.left + room.right),
+            outer_height,
         )
     if outer_size.width <= 0 or outer_size.height <= 0:
         raise ValueError("A shape needs an explicit size or non-empty measured content")

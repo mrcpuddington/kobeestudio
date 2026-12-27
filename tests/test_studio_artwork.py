@@ -56,6 +56,47 @@ class StudioArtworkTests(unittest.TestCase):
                     else:
                         self.assertAlmostEqual(low_top.x + high_top.x, low_bottom.x + high_bottom.x, places=5)
 
+    def test_tab_and_flag_leave_room_for_their_own_step_or_notch(self):
+        from itertools import product
+        from kobeestudio.core.shape_geometry import inset_polygon, polygon_bounds, shape_contour
+
+        padding = Padding(top=0.5, right=0.8, bottom=0.5, left=0.8)
+        for shape, feature, filled, border, alignment, text, minimum in product(
+            ("flag-left", "flag-right", "tab"), (0.0, 0.75, 4.0), (True, False), (0.15, 0.6),
+            ("left", "center", "right"), ("I", "LABEL", "ONE\nTWO\nTHREE"), (0.0, 9.0),
+        ):
+            with self.subTest(shape=shape, feature=feature, filled=filled, border=border,
+                              alignment=alignment, text=text, minimum=minimum):
+                kind, _, direction = shape.partition("-")
+                style = DocumentStyle(
+                    typography=TypographyStyle(height_mm=1.2, alignment=alignment),
+                    shape=ShapeStyle(
+                        padding=padding, feature_size_mm=feature, border_thickness_mm=border,
+                        direction=direction or "right", filled=filled, inverted=False,
+                    ),
+                )
+                artwork = render_label_artwork(
+                    self.vectorizer, text, style, "F.SilkS", shape=kind, minimum_height_mm=minimum,
+                )
+                outline = next(item for item in artwork.document.objects if isinstance(item, ShapeObject))
+                contour = shape_contour(kind, outline.size, style.shape)
+                letters = artwork.filled_polygons
+                if filled:
+                    letters = letters[1:]
+                else:
+                    contour = inset_polygon(contour, border)
+                # The text and its padding must fit inside the visible edge.
+                low, high = polygon_bounds(letters)
+                left, right = low.x - padding.left + 0.001, high.x + padding.right - 0.001
+                top, bottom = low.y - padding.top + 0.001, high.y + padding.bottom - 0.001
+                for step in range(21):
+                    y = top + (bottom - top) * step / 20
+                    self.assertTrue(_point_in_polygon(Point(left, y), contour))
+                    self.assertTrue(_point_in_polygon(Point(right, y), contour))
+                    x = left + (right - left) * step / 20
+                    self.assertTrue(_point_in_polygon(Point(x, top), contour))
+                    self.assertTrue(_point_in_polygon(Point(x, bottom), contour))
+
     def test_large_header_uses_compact_simple_regions(self):
         spec = PinHeaderSpec(
             32, tuple("PIN{:02}".format(i) for i in range(1, 33)),

@@ -28,6 +28,7 @@ from .machine_codes import render_machine_code
 from .pin_header import HeaderLayout, PinHeaderSpec, layout_pin_header
 from .shape_geometry import (
     Polygon,
+    feature_room,
     inset_polygon,
     polygon_bounds,
     render_shape,
@@ -523,13 +524,15 @@ def _legacy_knockout_regions(outer: Polygon, holes: Iterable[Polygon]) -> Tuple[
         return _knockout_tiles(outer, contours)
 
 
-def _content_offset(outer_size: Size, content_size: Size, style: DocumentStyle) -> Point:
+def _content_offset(shape: str, outer_size: Size, content_size: Size, style: DocumentStyle) -> Point:
     padding = style.shape.padding
     # Padding is measured from the inner edge of an outline.
     border = 0.0 if style.shape.filled else style.shape.border_thickness_mm
-    left = -outer_size.width / 2.0 + border + padding.left
-    right = outer_size.width / 2.0 - border - padding.right
-    top = -outer_size.height / 2.0 + padding.top
+    # Keep clear of the step in a tab and the notch in a flag.
+    room = feature_room(shape, outer_size.height, style.shape)
+    left = -outer_size.width / 2.0 + border + room.left + padding.left
+    right = outer_size.width / 2.0 - border - room.right - padding.right
+    top = -outer_size.height / 2.0 + room.top + padding.top
     bottom = outer_size.height / 2.0 - padding.bottom
     alignment = style.typography.alignment
     if alignment == "left":
@@ -828,7 +831,7 @@ def render_label_artwork(
         content_ids=tuple(item.object_id for item in objects),
     )
     geometry = render_shape(shape_object, style.shape, content_size)
-    offset = _content_offset(geometry.outer_size, content_size, style)
+    offset = _content_offset(shape, geometry.outer_size, content_size, style)
     content_polygons = tuple(_translate_polygon(polygon, offset) for polygon in content_polygons)
     filled, strokes = _shape_layers(geometry.regions[0].outer, content_polygons, style)
     placed_objects_list = []
@@ -1209,7 +1212,7 @@ def render_component_callout_artwork(
         size=Size(spec.minimum_width_mm, spec.minimum_height_mm),
     )
     outer_geometry = render_shape(outer_object, spec.style.shape, content_size)
-    content_offset = _content_offset(outer_geometry.outer_size, content_size, spec.style)
+    content_offset = _content_offset(spec.shape, outer_geometry.outer_size, content_size, spec.style)
     component_centres = [
         Point(item.x + content_offset.x, item.y + content_offset.y)
         for item in component_centres
