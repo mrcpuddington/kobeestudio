@@ -26,6 +26,8 @@
 - Connector Overlay works straight away at small pin spacings. Choosing 1.5 mm or
   less used to stop with an error until the text and pin openings were reduced by
   hand. They now fit the spacing, and return to the chosen size when there is room.
+- Opening Connector Overlay from a selected connector sizes the opening to clear
+  large terminal pads, which 2 mm did not cover, and fits tall letters in net names.
 - Added 3.00, 3.96, 4.20, 7.50 and 7.62 mm to the connector pitch list.
   [#40](https://github.com/mrcpuddington/kobeestudio/issues/40)
 - Characters missing from a typeface are named instead of silently left out.

@@ -11,6 +11,8 @@ _CONNECTOR_NAME = re.compile(
     re.IGNORECASE,
 )
 
+PAD_MARGIN_MM = 0.20
+
 
 def connector_prefill(selection):
     """Return one-shot defaults for a supported IPC connector, or None."""
@@ -40,8 +42,11 @@ def connector_prefill(selection):
         return None
 
     labels = []
+    pad_size_mm = 0.0
     for index, pad in enumerate(ordered):
         position = pad.position
+        for copper in pad.padstack.copper_layers:
+            pad_size_mm = max(pad_size_mm, copper.size.x / 1_000_000, copper.size.y / 1_000_000)
         if (
             abs(getattr(position, cross) - getattr(first, cross)) > 10_000
             or abs(getattr(position, axis) - (start + index * step_mm * 1_000_000)) > 10_000
@@ -65,7 +70,8 @@ def connector_prefill(selection):
         "HeaderOrientationChoice": "Horizontal" if horizontal else "Vertical",
         "HeaderPinSideChoice": "Top" if horizontal else "Left",
         "HeaderPin1Choice": "Start" if forward else "End",
-        "HeaderPadClearanceCtrl": min(2.0, pitch),
+        # Keep artwork off the copper of large terminal pads.
+        "HeaderPadClearanceCtrl": max(min(2.0, pitch), round(pad_size_mm + PAD_MARGIN_MM, 2)),
         "HeightCtrl": label_height,
         "LayerComboBox": BOTTOM_SILKSCREEN if bottom else FRONT_SILKSCREEN,
     }

@@ -339,6 +339,10 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual(3.2, settings["HeaderCustomPitchCtrl"])
         self.assertEqual("Horizontal", settings["HeaderOrientationChoice"])
         self.assertEqual("End", settings["HeaderPin1Choice"])
+        self.assertEqual(2.0, settings["HeaderPadClearanceCtrl"])
+        # The opening clears pads wider than the usual 2 mm.
+        connector.definition.pads[1].padstack.copper_layers[0].size = Vector2.from_xy_mm(1.5, 2.6)
+        self.assertEqual(2.8, connector_prefill([connector])["HeaderPadClearanceCtrl"])
         connector.layer = BL_B_Cu
         self.assertEqual("Start", connector_prefill([connector])["HeaderPin1Choice"])
         self.assertIsNone(connector_prefill([connector, connector]))

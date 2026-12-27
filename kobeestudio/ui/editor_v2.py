@@ -2935,8 +2935,10 @@ class ToolPage(wx.Panel):
     def _on_header_label_changed(self, event):
         """Refit the text when new letters or a new typeface are taller."""
         event.Skip()
-        if self.dialog._loading or self.dialog.active_page is not self:
-            return
+        if not self.dialog._loading and self.dialog.active_page is self:
+            self.fit_header_label()
+
+    def fit_header_label(self):
         wanted_mm = self._header_wanted_mm("HeightCtrl")
         maximum_mm = maximum_pin_label_height(self._header_pitch_mm())
         self._fit_header_size(
@@ -3506,6 +3508,7 @@ class StudioEditorDialog(AsyncDialog):
         self._selection_timer = self.own_timer()
         self.Bind(wx.EVT_TIMER, self._on_board_selection_timer, self._selection_timer)
         self.Bind(wx.EVT_CLOSE, self._on_close)
+        self._connector_prefilled = False
         settings, footprint = self._initial_settings()
         self.updateFootprint = footprint
         self._build_shell(build_label)
@@ -3516,6 +3519,9 @@ class StudioEditorDialog(AsyncDialog):
         self._refresh_profile_bar()
         apply_native_theme(self, wx, _palette())
         self._loading = False
+        if self._connector_prefilled:
+            # Net names can hold letters taller than the suggested height allows.
+            self.active_page.fit_header_label()
         self.Centre(wx.BOTH)
         # Let Windows paint the dialog before generating geometry for its first preview.
         wx.CallAfter(self.request_preview)
@@ -3550,6 +3556,7 @@ class StudioEditorDialog(AsyncDialog):
                 if prefill is not None:
                     defaults = mode_defaults("2.54 mm Pin Header")
                     defaults.update(prefill)
+                    self._connector_prefilled = True
                     return defaults, None
             except Exception:
                 wx.LogError(traceback.format_exc())

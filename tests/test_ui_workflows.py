@@ -51,6 +51,35 @@ class EditorWorkflowTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
+    @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
+    def test_selected_connector_with_tall_net_names_opens_without_an_error(self):
+        from kipy.board_types import FootprintInstance, Pad
+        from kipy.geometry import Vector2
+
+        for pitch in (0.5, 1.0, 1.25, 1.27, 1.5, 2.0):
+            connector = FootprintInstance()
+            connector.definition.id.library = "Connector_PinHeader"
+            for number, name in enumerate(("VCC", "Qjg", "SDA"), 1):
+                pad = Pad()
+                pad.number = str(number)
+                pad.position = Vector2.from_xy_mm(50, 60 + number * pitch)
+                net = pad.net
+                net.name = name
+                pad.net = net
+                connector.definition.add_item(pad)
+            session = SimpleNamespace(selected_artwork=lambda: None, selected_items=lambda: [connector])
+            dialog = StudioEditorDialog(
+                None, str(Path(self.data.name) / "config.json"),
+                TextGeometry().buzzard, lambda *_: None, editor_session=session,
+            )
+            try:
+                with self.subTest(pitch=pitch):
+                    dialog._render_preview()
+                    self.assertIsNone(dialog.error)
+            finally:
+                dialog._timer.Stop()
+                dialog.Destroy()
+
     def test_connector_text_refits_after_typing_or_changing_typeface(self):
         dialog = StudioEditorDialog(
             None, str(Path(self.data.name) / "config.json"), TextGeometry().buzzard, lambda *_: None
