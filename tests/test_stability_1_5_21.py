@@ -338,7 +338,9 @@ class GraphicWindowTests(unittest.TestCase):
             image.SaveFile(str(source), wx.BITMAP_TYPE_PNG)
             dialog = PngTraceDialog(None, source)
             try:
-                self.assertIn("dark source", dialog.legend.GetLabel())
+                # Where the lines wrap depends on the system font.
+                legend = " ".join(dialog.legend.GetLabel().split())
+                self.assertIn("dark source pixels.", legend)
                 self.assertLessEqual(dialog.legend.GetBestSize().width, 390)
             finally:
                 dialog.Destroy()
