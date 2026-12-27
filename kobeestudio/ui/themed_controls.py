@@ -380,6 +380,9 @@ class ThemedSpinCtrlDouble(wx.Control):
             raise ValueError("Increment must be greater than zero")
         self._increment = increment
 
+    def GetDigits(self):
+        return self._digits
+
     def SetDigits(self, digits):
         digits = int(digits)
         if not 0 <= digits <= 9:

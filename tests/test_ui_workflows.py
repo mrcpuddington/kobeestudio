@@ -51,6 +51,91 @@ class EditorWorkflowTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
+    def test_connector_text_refits_after_typing_or_changing_typeface(self):
+        dialog = StudioEditorDialog(
+            None, str(Path(self.data.name) / "config.json"), TextGeometry().buzzard, lambda *_: None
+        )
+        try:
+            dialog._select_tool("Connector Overlay")
+            page = dialog.active_page
+            chosen = page._measurement_mm("HeightCtrl")
+
+            def send(key, kind):
+                control = page.controls[key]
+                event = wx.CommandEvent(kind, control.GetId())
+                event.SetEventObject(control)
+                control.GetEventHandler().ProcessEvent(event)
+
+            page.controls["HeaderPitchChoice"].SetStringSelection("1.27 mm")
+            send("HeaderPitchChoice", wx.wxEVT_CHOICE)
+            page.controls["MultiLineText"].SetValue("(Qj)\nGND\nSDA_pg\nSCL")
+            dialog._render_preview()
+            self.assertIsNone(dialog.error)
+            fonts = page.controls["FontComboBox"]
+            for index in range(fonts.GetCount()):
+                fonts.SetSelection(index)
+                send("FontComboBox", wx.wxEVT_CHOICE)
+                dialog._render_preview()
+                with self.subTest(typeface=fonts.GetStringSelection()):
+                    self.assertIsNone(dialog.error)
+            page.controls["HeaderPitchChoice"].SetStringSelection("2.54 mm")
+            send("HeaderPitchChoice", wx.wxEVT_CHOICE)
+            self.assertAlmostEqual(chosen, page._measurement_mm("HeightCtrl"), places=3)
+        finally:
+            dialog._timer.Stop()
+            dialog.Destroy()
+
+    def test_every_connector_pitch_gives_artwork_without_manual_changes(self):
+        from kobeestudio.core.composition import TextObject
+        from kobeestudio.core.pin_header import HEADER_PITCH_CHOICES
+
+        dialog = StudioEditorDialog(
+            None, str(Path(self.data.name) / "config.json"), TextGeometry().buzzard, lambda *_: None
+        )
+
+        def choose(key, value, handler):
+            control = page.controls[key]
+            control.SetStringSelection(value)
+            event = wx.CommandEvent(wx.wxEVT_CHOICE, control.GetId())
+            event.SetEventObject(control)
+            handler(event)
+
+        try:
+            for unit in ("mm", "mil"):
+                for item in dialog.page_by_tool.values():
+                    item.set_measurement_unit(unit)
+                dialog.measurement_unit = unit
+                dialog._select_tool("Connector Overlay")
+                page = dialog.active_page
+                page.controls["MultiLineText"].ChangeValue("VCC\nGND\nSDA_pg\nSCL")
+                choose("HeaderPitchChoice", "2.54 mm", page._on_header_pitch_changed)
+                height = page._measurement_mm("HeightCtrl")
+                opening = page._measurement_mm("HeaderPadClearanceCtrl")
+                for choice in HEADER_PITCH_CHOICES + ("Smallest",):
+                    pitch = {"Custom": 10.16, "Smallest": 0.5}.get(choice) or float(choice.split()[0])
+                    if choice in ("Custom", "Smallest"):
+                        page._set_measurement_mm("HeaderCustomPitchCtrl", pitch)
+                        choice = "Custom"
+                    choose("HeaderPitchChoice", choice, page._on_header_pitch_changed)
+                    for mode in ("None", "Continuous plug opening", "Individual pin openings"):
+                        with self.subTest(unit=unit, pitch=pitch, mode=mode):
+                            choose("HeaderOpeningChoice", mode, page._on_header_opening_changed)
+                            dialog._render_preview()
+                            self.assertIsNone(dialog.error)
+                            rows = [
+                                item.position.y for item in dialog.artwork.document.objects
+                                if isinstance(item, TextObject)
+                            ]
+                            for first, second in zip(rows, rows[1:]):
+                                self.assertAlmostEqual(pitch, abs(second - first), places=2)
+                # Going back to a wide pitch restores the chosen sizes.
+                choose("HeaderPitchChoice", "2.54 mm", page._on_header_pitch_changed)
+                self.assertAlmostEqual(height, page._measurement_mm("HeightCtrl"), places=3)
+                self.assertAlmostEqual(opening, page._measurement_mm("HeaderPadClearanceCtrl"), places=3)
+        finally:
+            dialog._timer.Stop()
+            dialog.Destroy()
+
     def test_selected_connector_prefills_an_editable_new_overlay(self):
         from kipy.board_types import FootprintInstance, Pad
         from kipy.geometry import Vector2

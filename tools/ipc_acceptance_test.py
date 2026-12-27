@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from kobeestudio.version import __version__
 from kobeestudio.core.component_callout import ComponentCalloutSpec
 from kobeestudio.core.composition import DocumentStyle, GraphicObject, ShapeStyle, Size, TypographyStyle
 from kobeestudio.core.legacy_adapter import build_footprint_payload
@@ -170,7 +171,7 @@ def main():
         source = board.get_items_by_id([source.id])[0]
         assert source.reference_field.text.value == "R17" and source.value_field.text.value == "10k"
         board.save()
-        report = {"version": "1.5.20", "kicad": session.version(), "board": str(expected), "cases": cases,
+        report = {"version": __version__, "kicad": session.version(), "board": str(expected), "cases": cases,
                   "cleanup": {"designator_create_update_remove": "passed", "silkscreen_removal": "passed", "non_silk_and_pad_preservation": "passed", "locked_and_generated_skip": "passed", "whole_board_scope_preserves_locked_and_generated": "passed"},
                   "saved": True, "reused_artwork": args.reuse_artwork, "footprints": len(board.get_footprints())}
         Path(args.output).write_text(json.dumps(report, indent=2))

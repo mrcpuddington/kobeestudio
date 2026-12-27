@@ -41,7 +41,8 @@ OPENING_MODES = ("none", "continuous", "individual")
 OPENING_SHAPES = ("pill", "rounded_rectangle", "rectangle")
 HEADER_PITCH_CHOICES = (
     "1.00 mm", "1.25 mm", "1.27 mm", "1.50 mm", "2.00 mm", "2.50 mm",
-    "2.54 mm", "3.50 mm", "3.81 mm", "5.00 mm", "5.08 mm", "Custom",
+    "2.54 mm", "3.00 mm", "3.50 mm", "3.81 mm", "3.96 mm", "4.20 mm",
+    "5.00 mm", "5.08 mm", "7.50 mm", "7.62 mm", "Custom",
 )
 PIN_LABEL_CLEARANCE_MM = 0.20
 PIN1_MARKER_CLEARANCE_MM = 0.10

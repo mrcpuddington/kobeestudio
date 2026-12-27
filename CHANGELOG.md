@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (unreleased)
 
 - Updating artwork keeps its current board position, rotation and lock state if
   it was changed while Kobee Studio was open. If the original was deleted, Kobee
@@ -23,6 +23,11 @@
   They too grow only when needed.
 - Outlined Skew left and Skew right labels no longer draw a stray line past the
   left corner. Rounded and Chamfered ends draw correctly on narrow or short labels.
+- Connector Overlay works straight away at small pin spacings. Choosing 1.5 mm or
+  less used to stop with an error until the text and pin openings were reduced by
+  hand. They now fit the spacing, and return to the chosen size when there is room.
+- Added 3.00, 3.96, 4.20, 7.50 and 7.62 mm to the connector pitch list.
+  [#40](https://github.com/mrcpuddington/kobeestudio/issues/40)
 - Characters missing from a typeface are named instead of silently left out.
 - Text formatting no longer removes brackets or slashes around a label such as
   `(NC)`, works in Variables, and draws rounded overlines at every weight.

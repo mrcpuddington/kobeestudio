@@ -2006,6 +2006,7 @@ class ToolPage(wx.Panel):
         self._schedule_layout()
 
     def _on_header_opening_changed(self, event):
+        self._fit_header_openings()
         self._update_header_opening_ui()
         self.dialog.request_preview()
         event.Skip()
@@ -2392,6 +2393,8 @@ class ToolPage(wx.Panel):
             content = self._card("Connector")
             self._build_content(content, multiline=True)
             grid = self._grid(content)
+            # Sizes reduced to suit a small pitch, as (chosen, shown).
+            self._header_fitted = {}
             pitch_choice = self._add(grid, "HeaderPitchChoice", "Pitch", self.choice(HEADER_PITCH_CHOICES, "2.54 mm"))
             custom_pitch = self._add(grid, "HeaderCustomPitchCtrl", "Custom pitch (mm)", self.spin(0.5, 20, 2.54, 0.01))
             self.header_pitch_limit = wx.StaticText(self._active_parent, label="")
@@ -2438,6 +2441,8 @@ class ToolPage(wx.Panel):
             orientation.Bind(wx.EVT_CHOICE, self._on_header_orientation_changed)
             pitch_choice.Bind(wx.EVT_CHOICE, self._on_header_pitch_changed)
             custom_pitch.Bind(wx.EVT_TEXT, self._on_header_custom_pitch_changed)
+            self.controls["MultiLineText"].Bind(wx.EVT_TEXT, self._on_header_label_changed)
+            self.controls["FontComboBox"].Bind(wx.EVT_CHOICE, self._on_header_label_changed)
             custom_pitch.Bind(wx.EVT_SPINCTRLDOUBLE, self._on_header_custom_pitch_changed)
             self.controls["HeaderOpeningChoice"].Bind(
                 wx.EVT_CHOICE, self._on_header_opening_changed
@@ -2904,23 +2909,99 @@ class ToolPage(wx.Panel):
         choice = self.controls["HeaderPitchChoice"].GetStringSelection()
         custom = choice == "Custom"
         self._set_field_visible("HeaderCustomPitchCtrl", custom)
-        pitch = self._measurement_mm("HeaderCustomPitchCtrl") if custom else float(choice.split()[0])
+        pitch = self._header_pitch_mm()
         height = self.controls.get("HeightCtrl")
         if height is not None:
             maximum_mm = maximum_pin_label_height(pitch)
+            wanted_mm = self._header_wanted_mm("HeightCtrl")
             minimum_mm, _ = height._kobee_mm_range
             height._kobee_mm_range = (minimum_mm, maximum_mm)
             height.SetRange(from_millimetres(minimum_mm, self.measurement_unit), from_millimetres(maximum_mm, self.measurement_unit))
-            if event is not None and self._measurement_mm("HeightCtrl") > maximum_mm:
-                self._set_measurement_mm("HeightCtrl", maximum_mm)
+            if event is not None:
+                self._fit_header_size(
+                    "HeightCtrl", wanted_mm, self._header_label_height_limit(wanted_mm, maximum_mm)
+                )
             height.SetToolTip("Maximum text height for this pitch: {:.2f} mm".format(maximum_mm))
             if hasattr(self, "header_pitch_limit"):
                 self.header_pitch_limit.SetLabel(
                     "Maximum label height at {:.2f} mm pitch: {:.2f} mm".format(pitch, maximum_mm)
                 )
+        if event is not None:
+            self._fit_header_openings()
         self._schedule_layout()
         if event is not None:
             self.dialog.request_preview(); event.Skip()
+
+    def _on_header_label_changed(self, event):
+        """Refit the text when new letters or a new typeface are taller."""
+        event.Skip()
+        if self.dialog._loading or self.dialog.active_page is not self:
+            return
+        wanted_mm = self._header_wanted_mm("HeightCtrl")
+        maximum_mm = maximum_pin_label_height(self._header_pitch_mm())
+        self._fit_header_size(
+            "HeightCtrl", wanted_mm, self._header_label_height_limit(wanted_mm, maximum_mm)
+        )
+
+    def _header_pitch_mm(self):
+        choice = self.controls["HeaderPitchChoice"].GetStringSelection()
+        if choice == "Custom":
+            return self._measurement_mm("HeaderCustomPitchCtrl")
+        return float(choice.split()[0])
+
+    def _header_wanted_mm(self, key):
+        """Return the size the user chose, before any fitting to the pitch."""
+        current = self._measurement_mm(key)
+        wanted, fitted = self._header_fitted.get(key, (None, None))
+        return wanted if fitted is not None and abs(current - fitted) < 1e-6 else current
+
+    def _fit_header_size(self, key, wanted_mm, limit_mm):
+        """Shrink a size to its limit, and restore it when there is room again."""
+        self._set_measurement_mm(key, min(wanted_mm, limit_mm))
+        if self._measurement_mm(key) > limit_mm + 1e-9:
+            # The control rounds to its displayed digits; never round past the limit.
+            control = self.controls[key]
+            step = 10.0 ** -control.GetDigits()
+            limit = from_millimetres(limit_mm, self.measurement_unit)
+            control.SetValue(math.floor(limit / step + 1e-9) * step)
+        self._header_fitted.pop(key, None)
+        if wanted_mm > limit_mm:
+            self._header_fitted[key] = (wanted_mm, self._measurement_mm(key))
+
+    def _header_label_height_limit(self, wanted_mm, maximum_mm):
+        """Largest text height whose drawn labels fit between two pins.
+
+        Letters such as g and Q are drawn taller than the chosen text height.
+        """
+        wanted_mm = min(wanted_mm, maximum_mm)
+        settings = self.dialog.CurrentSettings()
+        settings["HeightCtrl"] = wanted_mm
+        try:
+            typography = self.dialog._document_style(settings).typography
+            drawn_mm = max(
+                (
+                    self.dialog._text_vectorizer.render(label, typography).size.height
+                    for label in settings.get("MultiLineText", "").splitlines()
+                    if label.strip()
+                ),
+                default=0.0,
+            )
+        except (LookupError, OSError, RuntimeError, ValueError):
+            # The preview reports an unusable typeface.
+            return maximum_mm
+        if drawn_mm <= maximum_mm:
+            return maximum_mm
+        # Round down so the shown value still fits.
+        return max(0.01, math.floor(wanted_mm * maximum_mm / drawn_mm * 100.0 - 1.0) / 100.0)
+
+    def _fit_header_openings(self):
+        """Keep separate pin openings from running into each other."""
+        individual = self.controls["HeaderOpeningChoice"].GetStringSelection() == "Individual pin openings"
+        self._fit_header_size(
+            "HeaderPadClearanceCtrl",
+            self._header_wanted_mm("HeaderPadClearanceCtrl"),
+            self._header_pitch_mm() if individual else math.inf,
+        )
 
     def _on_header_custom_pitch_changed(self, event):
         if self.controls["HeaderPitchChoice"].GetStringSelection() == "Custom":
@@ -3248,6 +3329,7 @@ class ToolPage(wx.Panel):
                         value = from_millimetres(float(value), self.measurement_unit)
                     _set_control_value(self.controls[key], value)
             self._on_header_pitch_changed(None)
+            self._header_fitted = {}
         for key, control in self.controls.items():
             if key == "ShapeChoice" and saved_shape == special_shape:
                 continue

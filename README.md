@@ -73,7 +73,7 @@ See the [release notes](docs/releases/1.5.20-notes.md) for compatibility and val
 | Library visibility            | Hide or show bundled symbols and quick labels so the picker stays focused on your workflow.            |
 | Saved profiles                | Save, recall, delete and set defaults for tool settings across future artwork sessions.                |
 | Millimetres and mils          | Switch measurement display units while keeping artwork geometry consistent internally.                 |
-| Header overlays               | Pin labels for single-row 2.54 mm headers, with clearances, openings and editable layout.              |
+| Header overlays               | Pin labels for single-row connectors at any pitch from 0.5 to 20 mm, with clearances and openings.     |
 | Component callouts and arrays | Frame packages, switches and LED arrays, or repeat callouts in editable rows and columns.              |
 | QR codes and barcodes         | Generate fabrication-minded QR and Code 128 artwork with optional readable text.                       |
 | Layer control                 | Generate artwork on front/back silkscreen, copper and solder-mask layers.                              |
