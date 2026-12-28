@@ -145,6 +145,7 @@ if os.environ.get("KOBEE_USE_LEGACY_EDITOR"):
     from kobeestudio.ui.main_dialog import MainDialog
 else:
     from kobeestudio.ui.editor_v2 import MainDialog
+from kobeestudio.ui.dialogs import message_box
 from kobeestudio.ui.single_instance import StudioWindowSingleton
 
 BRAND_ICON = next(
@@ -169,6 +170,35 @@ def _trace(message: str) -> None:
         print("Kobee startup: {}".format(message), file=sys.stderr, flush=True)
 
 
+ERROR_LOG_LIMIT = 512 * 1024
+
+
+def _write_errors_to_file(config_dir: Path) -> None:
+    """Send this process's output to a log file instead of KiCad's pipe.
+
+    KiCad reads the pipe only after Kobee Studio closes. Once a few error
+    reports fill it, the next write waits forever and the editor freezes.
+    """
+    if os.environ.get("KOBEE_STARTUP_TRACE"):
+        return
+    path = config_dir / "kobeestudio-errors.log"
+    try:
+        if path.is_file() and path.stat().st_size > ERROR_LOG_LIMIT:
+            path.replace(path.with_suffix(".old.log"))
+    except OSError:
+        pass  # Another Kobee Studio still has it open; add to it instead.
+    try:
+        log = open(path, "a", encoding="utf-8", errors="backslashreplace", buffering=1)
+    except OSError:
+        log = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = sys.stderr = log
+    for descriptor in (1, 2):  # libraries write here without using Python
+        try:
+            os.dup2(log.fileno(), descriptor)
+        except OSError:
+            pass
+
+
 def main(startup_action=None) -> int:
     """Open the existing editor and place its artwork through KiCad IPC."""
     configure_process_identity()
@@ -184,6 +214,7 @@ def main(startup_action=None) -> int:
     try:
         config_dir = user_config_root(wx_config_dir=wx.StandardPaths.Get().GetUserConfigDir())
         config_dir.mkdir(parents=True, exist_ok=True)
+        _write_errors_to_file(config_dir)
         singleton = StudioWindowSingleton(config_dir)
         if not singleton.acquire_or_activate():
             _trace("existing Studio window focused")
@@ -197,7 +228,7 @@ def main(startup_action=None) -> int:
             try:
                 place_artwork(dialog, buzzard)
             except ArtworkMissingError:
-                if wx.MessageBox(
+                if message_box(
                     "The original artwork is no longer on the board.\n\nPlace this design as new artwork?",
                     "Kobee Studio IPC",
                     wx.YES_NO | wx.ICON_QUESTION,
@@ -297,9 +328,10 @@ def main(startup_action=None) -> int:
                 app.SetTopWindow(dialog)
                 dialog.Show(True)
                 dialog.Raise()
-                raise_window(dialog.GetHandle())
+                raised = raise_window(dialog.GetHandle())
                 dialog.SetFocus()
-                dialog.RequestUserAttention(wx.USER_ATTENTION_INFO)
+                if not raised:
+                    dialog.RequestUserAttention(wx.USER_ATTENTION_INFO)
                 # Cocoa occasionally ignores Raise while the KiCad click is
                 # still the active event. A brief top-most pulse makes the
                 # newly shown dialog reliably surface without leaving it as a
@@ -343,7 +375,7 @@ def main(startup_action=None) -> int:
                 placement.start_interactive_move(pending_move)
             except Exception as error:
                 traceback.print_exc()
-                wx.MessageBox(
+                message_box(
                     "The artwork was created, but KiCad could not attach it to the cursor:\n\n{}".format(error),
                     "Kobee Studio IPC",
                     wx.OK | wx.ICON_WARNING,
@@ -351,7 +383,7 @@ def main(startup_action=None) -> int:
     except Exception as error:
         traceback.print_exc()
         print("Kobee Studio IPC startup failed: {}".format(error), file=sys.stderr)
-        wx.MessageBox(str(error), "Kobee Studio IPC", wx.OK | wx.ICON_ERROR)
+        message_box(str(error), "Kobee Studio IPC", wx.OK | wx.ICON_ERROR)
         return 1
     finally:
         if session is not None:

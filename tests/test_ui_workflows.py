@@ -295,7 +295,7 @@ class EditorWorkflowTests(unittest.TestCase):
                         inspect.signature(control.callback).bind()
             dialog.available_font_list.SetSelection(wx.NOT_FOUND)
             dialog.available_action_button.Enable()
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
+            with patch("kobeestudio.ui.settings_dialog.message_box", return_value=wx.OK) as message:
                 dialog.available_action_button._on_click(None)
                 self.assertIn("Select a font", message.call_args[0][0])
             with patch("kobeestudio.ui.settings_dialog.threading.Thread") as worker:
@@ -414,7 +414,7 @@ class EditorWorkflowTests(unittest.TestCase):
         old_preferences = self.dialog.preferences
         try:
             set_appearance_preference("dark")
-            with patch("wx.MessageBox"):
+            with patch("kobeestudio.ui.editor_v2.message_box"):
                 self.dialog._on_preferences_changed(replace(old_preferences, appearance="light"))
             self.assertTrue(is_dark_mode(wx))
         finally:
@@ -504,7 +504,7 @@ class EditorWorkflowTests(unittest.TestCase):
             for label, button in buttons.items():
                 with self.subTest(button=label):
                     inspect.signature(button.callback).bind()
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
+            with patch("kobeestudio.ui.project_data_ui.message_box", return_value=wx.OK) as message:
                 buttons["How Project Data works"]._on_click(None)
                 self.assertIn("Global fields", message.call_args[0][0])
                 buttons["Preview KiCad changes"]._on_click(None)
@@ -520,7 +520,7 @@ class EditorWorkflowTests(unittest.TestCase):
             })
             page.reload(editor.project_data, editor.project_data_catalog)
             page.history.SetSelection(0)
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
+            with patch("kobeestudio.ui.project_data_ui.message_box", return_value=wx.OK) as message:
                 details = next(child for child in _descendants(page) if isinstance(child, ThemedActionButton) and child.GetLabel() == "View details")
                 details._on_click(None)
                 self.assertIn("Revision: A", message.call_args[0][0])

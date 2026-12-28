@@ -665,7 +665,7 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertIn("custom_pitch.Bind(wx.EVT_TEXT, self._on_header_custom_pitch_changed)", editor)
         self.assertIn("Maximum label height at", editor)
         self.assertNotIn("wx.SpinCtrlDouble(self, min=0.1, max=1000", settings)
-        self.assertIn("ThemedSpinCtrlDouble(self, min=0.1, max=1000", settings)
+        self.assertIn('self.width = size("width", 0.1, 0.1)', settings)
 
     def test_designator_action_uses_main_window_controls_and_live_preview(self):
         source = (ROOT / "kobeestudio/ui/editor_v2.py").read_text(encoding="utf-8")
@@ -713,7 +713,7 @@ class IpcMigrationTests(unittest.TestCase):
             IpcSession.connect(environ={}, client_factory=_Client)
 
     def test_each_plugin_process_has_a_unique_ipc_commit_identity(self):
-        self.assertEqual("Kobee Studio (1234)", unique_client_name(process_id=1234))
+        self.assertRegex(unique_client_name(process_id=1234), r"^Kobee Studio \(1234-[0-9a-f]{8}\)$")
         self.assertNotEqual(
             unique_client_name(process_id=1234),
             unique_client_name(process_id=5678),
