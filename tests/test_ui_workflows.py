@@ -446,7 +446,7 @@ class EditorWorkflowTests(unittest.TestCase):
             page.reload(editor.project_data, editor.project_data_catalog)
             page.history.SetSelection(0)
             with patch("wx.MessageBox", return_value=wx.OK) as message:
-                details = next(child for child in _descendants(page) if isinstance(child, ThemedActionButton) and child.GetLabel() == "View selected details")
+                details = next(child for child in _descendants(page) if isinstance(child, ThemedActionButton) and child.GetLabel() == "View details")
                 details._on_click(None)
                 self.assertIn("Revision: A", message.call_args[0][0])
         finally:

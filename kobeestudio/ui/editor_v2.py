@@ -89,8 +89,13 @@ from .async_dialog import AsyncDialog
 from .settings_dialog import PngTraceDialog, SettingsDialog
 from .project_data_ui import ProjectDataPage
 from ..integration.ipc_artwork import IpcArtworkPlacement, METADATA_FIELD_NAME, decode_metadata
-from .theme import apply_native_theme, is_dark_mode, set_appearance_preference
+from .theme import apply_native_theme, clear_native_background, design_colours, match_native_appearance, mono_font, set_appearance_preference, ui_font
 from .themed_controls import (
+    FieldFlow,
+    KobeeTab,
+    SectionRow,
+    SurfacePanel,
+    ThemedActionButton,
     ThemedCheckBox,
     ThemedChoice,
     ThemedListBox,
@@ -100,7 +105,14 @@ from .themed_controls import (
     ThemedTextField,
     bind_click,
     buffered_paint_dc,
+    draw_brackets,
+    draw_grid,
+    draw_mark,
+    fit_text,
+    paint_background,
+    add_dialog_footer,
     set_wrapped_label,
+    styled_text,
     shows_enabled,
 )
 from .main_dialog import (
@@ -143,8 +155,12 @@ from .main_dialog import (
 
 
 KOBEE_STUDIO_DOCS_URL = "https://kobee.com.au/tutorials/kobee-studio-docs"
-ACCENT = wx.Colour(235, 177, 20)
-ACCENT_TEXT = wx.Colour(48, 36, 4)
+PREVIEW_COLOURS = {
+    FRONT_COPPER: "copper",
+    BOTTOM_COPPER: "copper",
+    FRONT_MASK: "mask",
+    BOTTOM_MASK: "mask",
+}
 PREVIEW_LAYER_LABELS = {
     "F.SilkS": "Front silk",
     "B.SilkS": "Back silk",
@@ -216,24 +232,9 @@ MEASUREMENT_SETTING_KEYS = frozenset(
 
 
 def _palette():
-    dark = is_dark_mode(wx)
-    values = {
-        "window": (25, 24, 23) if dark else (239, 239, 237),
-        "title": (33, 31, 28) if dark else (246, 246, 244),
-        "subnav": (41, 39, 36) if dark else (231, 231, 228),
-        "controls": (28, 27, 25) if dark else (238, 238, 235),
-        "card": (38, 36, 33) if dark else (248, 248, 246),
-        # The preview panel deliberately shares the workspace background.  The
-        # rounded dotted canvas is the only preview surface, not a card inside
-        # another competing card.
-        "preview": (28, 27, 25) if dark else (238, 238, 235),
-        "canvas": (31, 38, 35) if dark else (234, 231, 222),
-        "border": (61, 57, 51) if dark else (221, 221, 218),
-        "text": (245, 242, 236) if dark else (34, 33, 30),
-        "muted": (179, 173, 163) if dark else (113, 108, 100),
-        "active": (71, 66, 58) if dark else (255, 255, 253),
-    }
-    return {key: wx.Colour(*value) for key, value in values.items()}
+    """Design colours, with the names ``apply_native_theme`` expects."""
+    colours = design_colours(wx)
+    return {**colours, "surface": colours["panel"], "active": colours["field"]}
 
 
 def _active_board_path(editor_session=None):
@@ -320,264 +321,127 @@ def _active_project_path(editor_session=None):
     return None
 
 
-class BrandedHeader(wx.Panel):
-    """A quiet brand wash that keeps the editor chrome feeling lightweight."""
+class BrandedHeader(SurfacePanel):
+    """The top bar with the Kobee mark, name and version."""
 
-    def __init__(self, parent):
-        super().__init__(parent, style=wx.BORDER_NONE)
-        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.SetBackgroundColour(_palette()["title"])
-        self.SetMinSize(wx.Size(-1, 56))
-        self.Bind(wx.EVT_PAINT, self._on_paint)
-
-    def _on_paint(self, event):
-        palette = _palette()
-        dc = buffered_paint_dc(self)
-        rect = self.GetClientRect()
-        dark = is_dark_mode(wx)
-        warm = wx.Colour(48, 42, 28) if dark else wx.Colour(247, 243, 232)
-        dc.GradientFillLinear(rect, palette["title"], warm, wx.EAST)
-        dc.SetPen(wx.Pen(ACCENT, 2))
-        dc.DrawLine(0, rect.height - 1, rect.width, rect.height - 1)
-
-
-class KobeeTab(wx.Control):
-    """Compact, consistently painted navigation tab for macOS and Windows."""
-
-    def __init__(self, parent, label, callback, kind="sub", icon=None):
-        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
-        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.SetLabel(label)
-        self.callback = callback
-        self.kind = kind
-        self.icon = icon
-        self.active = False
-        self.hovered = False
-        width, height = parent.GetTextExtent(label)
-        if kind == "side":
-            self._best_size = wx.Size(112, 38)
-        else:
-            icon_width = 20 if icon else 0
-            self._best_size = wx.Size(
-                width + icon_width + (28 if kind == "family" else 24), 38
-            )
-        self.SetInitialSize(self._best_size)
-        self.SetMinSize(self._best_size)
-        self.Bind(wx.EVT_PAINT, self._on_paint)
-        bind_click(self, self._activate)
-        self.Bind(wx.EVT_KEY_DOWN, self._on_key)
-        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
-        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-
-    def DoGetBestSize(self):
-        return self._best_size
-
-    def set_active(self, active):
-        self.active = bool(active)
-        self.Refresh(False)
-
-    def _activate(self, event):
-        self.callback()
-
-    def _on_key(self, event):
-        if event.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN):
-            self.callback()
-        else:
-            event.Skip()
-
-    def _on_enter(self, event):
-        self.hovered = True
-        self.Refresh(False)
-
-    def _on_leave(self, event):
-        self.hovered = False
-        self.Refresh(False)
-
-    def _on_paint(self, event):
-        palette = _palette()
-        dc = buffered_paint_dc(self)
-        background = self.GetParent().GetBackgroundColour()
-        dc.SetBackground(wx.Brush(background))
-        dc.Clear()
-        rect = self.GetClientRect()
-        if self.kind in ("sub", "side") and (self.active or self.hovered):
-            colour = palette["active"] if self.active else palette["card"]
-            dc.SetPen(wx.Pen(palette["border"]))
-            dc.SetBrush(wx.Brush(colour))
-            dc.DrawRoundedRectangle(rect.Deflate(1), 8)
-        dc.SetFont(self.GetFont().Bold())
-        dc.SetTextForeground(palette["text"] if self.active else palette["muted"])
-        alignment = wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL if self.kind == "side" or self.icon else wx.ALIGN_CENTER
-        if self.kind == "side":
-            label_rect = wx.Rect(rect.x + 12, rect.y, rect.width - 16, rect.height)
-        elif self.icon:
-            text_width, _ = dc.GetTextExtent(self.GetLabel())
-            group_width = text_width + 20
-            group_x = rect.x + max(6, (rect.width - group_width) // 2)
-            self._draw_icon(dc, group_x, rect.y + (rect.height - 14) // 2)
-            label_rect = wx.Rect(group_x + 20, rect.y, text_width + 2, rect.height)
-        else:
-            label_rect = rect
-        dc.DrawLabel(self.GetLabel(), label_rect, alignment)
-        if self.active:
-            dc.SetPen(wx.Pen(ACCENT, 3))
-            if self.kind == "side":
-                dc.DrawLine(3, 8, 3, rect.height - 8)
-            else:
-                y = rect.height - (3 if self.kind == "family" else 4)
-                inset = 10 if self.kind == "sub" else 6
-                dc.DrawLine(inset, y, rect.width - inset, y)
-
-    def _draw_icon(self, dc, x, y):
-        palette = _palette()
-        dc.SetPen(wx.Pen(palette["text"] if self.active else palette["muted"], 1))
-        dc.SetBrush(wx.TRANSPARENT_BRUSH)
-        if self.icon == "labels":
-            dc.DrawRoundedRectangle(x, y + 1, 15, 11, 3)
-            dc.DrawLine(x + 4, y + 5, x + 11, y + 5)
-            dc.DrawLine(x + 4, y + 8, x + 9, y + 8)
-        elif self.icon == "codes":
-            for row in range(2):
-                for column in range(2):
-                    dc.DrawRectangle(x + column * 7, y + row * 7, 5, 5)
-        elif self.icon == "graphics":
-            dc.DrawRoundedRectangle(x, y + 1, 15, 12, 2)
-            dc.DrawCircle(x + 4, y + 5, 1)
-            dc.DrawLines(((x + 2, y + 11), (x + 6, y + 7), (x + 8, y + 9), (x + 10, y + 6), (x + 13, y + 11)))
-        elif self.icon == "board_tools":
-            dc.DrawRectangle(x + 3, y + 2, 9, 10)
-            for offset in (4, 7, 10):
-                dc.DrawLine(x, y + offset - 1, x + 3, y + offset - 1)
-                dc.DrawLine(x + 12, y + offset - 1, x + 15, y + offset - 1)
-        elif self.icon == "project_data":
-            dc.DrawRectangle(x + 2, y, 11, 14)
-            for offset in (3, 6, 9):
-                dc.DrawLine(x + 4, y + offset, x + 11, y + offset)
-
-
-class KobeeAction(wx.Control):
-    """Painted action button so the primary colour is stable across themes."""
-
-    def __init__(self, parent, label, callback, primary=False):
-        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
-        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.SetLabel(label)
-        self.callback = callback
-        self.primary = primary
-        self.hovered = False
-        self.SetInitialSize(self._best_size)
-        self.SetMinSize(self._best_size)
-        self.Bind(wx.EVT_PAINT, self._on_paint)
-        bind_click(self, self._on_click, deferred=True)
-        self.Bind(wx.EVT_SET_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
-        self.Bind(wx.EVT_KILL_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
-        self.Bind(wx.EVT_KEY_DOWN, self._on_key)
-        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
-        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-
-    def DoGetBestSize(self):
-        return self._best_size
-
-    def SetLabel(self, label):
-        super().SetLabel(str(label))
+    def __init__(self, parent, version):
+        super().__init__(parent, grid="grid", bottom=True)
+        self.version = version
+        self.compact = False
+        self._name_font = ui_font(wx, 1.35, "medium")
+        self._version_font = mono_font(wx)
         dc = wx.ClientDC(self)
-        dc.SetFont(self.GetFont().Bold())
-        width, _height = dc.GetTextExtent(str(label))
-        self._best_size = wx.Size(width + 30, 36)
-        self.SetMinSize(self._best_size)
-        self.InvalidateBestSize()
-        if self.GetParent().GetSizer():
-            self.GetParent().Layout()
-        self.Refresh(False)
+        dc.SetFont(self._name_font)
+        self._name_width = dc.GetTextExtent("Kobee Studio").width
+        dc.SetFont(self._version_font)
+        self._version_width = dc.GetTextExtent(version).width
+        self.SetMinSize(wx.Size(-1, 60))
+        self.SetToolTip("Kobee Studio {}".format(version))
+
+    def brand_width(self):
+        """Space the mark, and the name when there is room, take on the left."""
+        return 60 if self.compact else 56 + self._name_width + 10 + self._version_width + 24
+
+    def paint_content(self, dc, colours):
+        height = self.GetClientSize().height
+        draw_mark(dc, 20, (height - 27) // 2, 26, colours["text"])
+        if self.compact:
+            return
+        for font, text, x, colour in (
+            (self._name_font, "Kobee Studio", 56, colours["text"]),
+            (self._version_font, self.version, 66 + self._name_width, colours["muted"]),
+        ):
+            dc.SetFont(font)
+            dc.SetTextForeground(colour)
+            dc.DrawText(text, x, (height - dc.GetTextExtent(text).height) // 2)
+
+
+class KobeeAction(ThemedActionButton):
+    """Editor action that takes focus first, so a field being edited is finished."""
 
     def _on_click(self, event):
         if self.IsEnabled():
             self.SetFocus()
             self.callback()
 
-    def Enable(self, enable=True):
-        result = super().Enable(enable)
-        self.SetCursor(wx.Cursor(wx.CURSOR_HAND if enable else wx.CURSOR_ARROW))
-        self.Refresh(False)
-        return result
-
-    def _on_key(self, event):
-        if self.IsEnabled() and event.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN):
-            self.callback()
-        else:
-            event.Skip()
-
-    def _on_enter(self, event):
-        self.hovered = True
-        self.Refresh(False)
-
-    def _on_leave(self, event):
-        self.hovered = False
-        self.Refresh(False)
-
-    def _on_paint(self, event):
-        palette = _palette()
-        dc = buffered_paint_dc(self)
-        background = self.GetParent().GetBackgroundColour()
-        dc.SetBackground(wx.Brush(background))
-        dc.Clear()
-        rect = self.GetClientRect().Deflate(1)
-        fill = ACCENT if self.primary else palette["active"]
-        enabled = shows_enabled(self)
-        if not enabled:
-            fill = palette["subnav"]
-        elif self.hovered and self.primary:
-            fill = wx.Colour(246, 189, 32)
-        dc.SetPen(wx.Pen(wx.Colour(204, 146, 0) if self.primary else palette["border"]))
-        dc.SetBrush(wx.Brush(fill))
-        dc.DrawRoundedRectangle(rect, 9)
-        dc.SetFont(self.GetFont().Bold())
-        dc.SetTextForeground(palette["muted"] if not enabled else ACCENT_TEXT if self.primary else palette["text"])
-        dc.DrawLabel(self.GetLabel(), self.GetClientRect(), wx.ALIGN_CENTER)
-        if self.HasFocus():
-            dc.SetPen(wx.Pen(palette["text"], 1, wx.PENSTYLE_SHORT_DASH))
-            dc.SetBrush(wx.TRANSPARENT_BRUSH)
-            dc.DrawRoundedRectangle(self.GetClientRect().Deflate(4), 6)
-
 
 class SettingsCard(wx.Panel):
-    """Soft neutral settings card matching the approved mockup."""
+    """One titled group of settings, separated from its neighbours by a hairline."""
 
     def __init__(self, parent, title):
         super().__init__(parent, style=wx.BORDER_NONE | wx.CLIP_CHILDREN)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        palette = _palette()
-        self.SetBackgroundColour(palette["card"])
+        self.SetBackgroundColour(_palette()["panel"])
+        self.line = None
         self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
         root = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(root)
-        # Ampersands are mnemonic markers in wx on Windows, so spell them out
-        # in headings instead of letting e.g. "OPENING & SPACING" lose a word.
-        heading = wx.StaticText(self, label=title.replace("&", "and").upper())
-        # Windows can otherwise blend a transparent StaticText label into a
-        # custom-painted card while resizing.  Give the heading a concrete,
-        # high-contrast surface of its own.
-        heading.SetBackgroundColour(palette["card"])
-        heading.SetForegroundColour(palette["text"])
-        font = heading.GetFont().Bold()
-        font.SetPointSize(max(8, font.GetPointSize() - 1))
-        heading.SetFont(font)
-        root.Add(heading, 0, wx.LEFT | wx.RIGHT | wx.TOP | wx.BOTTOM, 11)
+        heading = styled_text(self, title, scale=1.6, weight="medium")
+        root.Add(heading, 0, wx.LEFT | wx.RIGHT | wx.TOP, 20)
         self.body = wx.BoxSizer(wx.VERTICAL)
-        root.Add(self.body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 11)
+        root.Add(self.body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        root.InsertSpacer(1, 12)
 
     def _on_paint(self, event):
         palette = _palette()
         dc = buffered_paint_dc(self)
-        dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
+        dc.SetBackground(wx.Brush(palette["panel"]))
         dc.Clear()
-        dc.SetPen(wx.Pen(palette["border"]))
-        dc.SetBrush(wx.Brush(palette["card"]))
-        dc.DrawRoundedRectangle(self.GetClientRect().Deflate(1), 11)
+        width, height = self.GetClientSize()
+        dc.SetPen(wx.Pen(palette["line"]))
+        if self.line == "top":
+            dc.DrawLine(0, 0, width, 0)
+        elif self.line == "left":
+            dc.DrawLine(0, 0, 0, height)
 
 
-class RoundedTextField(wx.Panel):
-    """Rounded field chrome around a native wx text editor."""
+class CleanupPicture(wx.Panel):
+    """A drawn before or after example for one board cleanup."""
+
+    def __init__(self, parent, *, silkscreen, designator):
+        super().__init__(parent, style=wx.BORDER_NONE)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.silkscreen = silkscreen
+        self.designator = designator
+        self.SetMinSize(wx.Size(120, 190))
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
+
+    def _on_paint(self, event):
+        palette = _palette()
+        dc = buffered_paint_dc(self)
+        dc.SetBackground(wx.Brush(palette["board"]))
+        dc.Clear()
+        width, height = self.GetClientSize()
+        draw_grid(dc, (width, height), palette["board_grid"])
+        scale = min(width / 270.0, height / 190.0, 1.6)
+        left, top = (width - 208 * scale) / 2, height / 2 - 46 * scale
+
+        def box(x, y, across, down):
+            return wx.Rect(round(left + x * scale), round(top + y * scale), round(across * scale), round(down * scale))
+
+        dc.SetPen(wx.TRANSPARENT_PEN)
+        dc.SetBrush(wx.Brush(palette["copper"]))
+        for x in (6, 116):
+            for y in (10, 60):
+                dc.DrawRectangle(box(x, y, 26, 20))
+        dc.SetBrush(wx.TRANSPARENT_BRUSH)
+        dc.SetPen(wx.Pen(palette["mark"], 1, wx.PENSTYLE_SHORT_DASH))
+        dc.DrawRectangle(box(0, 0, 148, 92))
+        if self.silkscreen:
+            dc.SetPen(wx.Pen(palette["silk"], max(2, round(4 * scale))))
+            for x1, y1, x2, y2 in ((40, 8, 108, 8), (40, 84, 108, 84), (18, 38, 18, 52), (130, 38, 130, 52)):
+                dc.DrawLine(*box(x1, y1, 0, 0).GetPosition(), *box(x2, y2, 0, 0).GetPosition())
+            dc.DrawRoundedRectangle(box(42, 20, 64, 52), 24 * scale)
+        if self.designator:
+            dc.SetFont(ui_font(wx, 1.9 * scale, "semibold"))
+            dc.SetTextForeground(palette["silk"])
+            dc.DrawLabel("S11", box(160, 26, 60, 40), wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
+
+
+class EditorTextField(wx.Panel):
+    """Field outline around a native wx text editor."""
 
     def __init__(self, parent, value="", multiline=False):
         super().__init__(parent, style=wx.BORDER_NONE)
@@ -594,10 +458,11 @@ class RoundedTextField(wx.Panel):
         self.editor.SetBackgroundColour(_palette()["active"])
         self.editor.SetOwnForegroundColour(_palette()["text"])
         self.editor.SetForegroundColour(_palette()["text"])
+        clear_native_background(self.editor)
         root = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(root)
-        root.Add(self.editor, 1, wx.EXPAND | wx.ALL, 7)
-        self.SetMinSize(wx.Size(104, 66 if multiline else 32))
+        root.Add(self.editor, 1, wx.EXPAND | wx.ALL, 9)
+        self.SetMinSize(wx.Size(104, 76 if multiline else 34))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.editor.Bind(wx.EVT_TEXT, self._relay_text)
 
@@ -617,7 +482,7 @@ class RoundedTextField(wx.Panel):
         self.editor.SetMaxLength(int(length))
 
     def SetHint(self, value):
-        """Expose wx.TextCtrl's placeholder API through the rounded wrapper."""
+        """Expose wx.TextCtrl's placeholder API through the wrapper."""
         setter = getattr(self.editor, "SetHint", None)
         if callable(setter):
             setter(str(value))
@@ -643,27 +508,31 @@ class RoundedTextField(wx.Panel):
     def _on_paint(self, event):
         palette = _palette()
         dc = buffered_paint_dc(self)
-        dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
-        dc.Clear()
-        dc.SetPen(wx.Pen(palette["border"]))
-        dc.SetBrush(wx.Brush(palette["active"]))
-        dc.DrawRoundedRectangle(self.GetClientRect().Deflate(1), 8)
+        paint_background(dc, self)
+        dc.SetPen(wx.Pen(palette["edge"]))
+        dc.SetBrush(wx.Brush(palette["field"]))
+        dc.DrawRectangle(self.GetClientRect())
 
 
 class SegmentedChoice(wx.Control):
     """Small painted choice used for short visual options."""
 
-    def __init__(self, parent, choices, value, rows=1):
+    def __init__(self, parent, choices, value):
         super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self.choices = tuple(choices)
-        self.rows = 2 if rows == 2 and len(self.choices) == 3 else 1
         self.selection = max(0, self.choices.index(value) if value in self.choices else 0)
-        minimum_width = 150 if self.rows == 2 else max(124, len(self.choices) * 60)
-        self.SetMinSize(wx.Size(minimum_width, 64 if self.rows == 2 else 32))
+        self.SetMinSize(wx.Size(max(124, len(self.choices) * 60), 36))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         bind_click(self, self._on_click)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
+
+        for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS):
+            self.Bind(event_type, lambda event: (self.Refresh(False), event.Skip()))
+
+    def natural_width(self):
+        """Width that shows every option in full."""
+        return sum(self.GetTextExtent(choice).width + 24 for choice in self.choices)
 
     def GetStringSelection(self):
         return self.choices[self.selection]
@@ -703,43 +572,30 @@ class SegmentedChoice(wx.Control):
     def _on_paint(self, event):
         palette = _palette()
         dc = buffered_paint_dc(self)
-        background = self.GetParent().GetBackgroundColour()
-        dc.SetBackground(wx.Brush(background))
-        dc.Clear()
-        size = self.GetClientSize()
+        paint_background(dc, self)
+        dc.SetPen(wx.Pen(palette["accent"] if self.HasFocus() else palette["edge"]))
+        dc.SetBrush(wx.Brush(palette["field"]))
+        dc.DrawRectangle(self.GetClientRect())
         for index, (label, rect) in enumerate(
-            zip(self.choices, self._segment_rects(size))
+            zip(self.choices, self._segment_rects(self.GetClientSize()))
         ):
-            rect = wx.Rect(rect).Deflate(1)
-            selected = index == self.selection
-            dc.SetPen(wx.Pen(wx.Colour(204, 146, 0) if selected else palette["border"]))
-            dc.SetBrush(wx.Brush(ACCENT if selected else palette["card"]))
-            dc.DrawRoundedRectangle(rect, 7)
-            dc.SetTextForeground(ACCENT_TEXT if selected else palette["text"])
-            dc.DrawLabel(label.replace(" fill", ""), rect, wx.ALIGN_CENTER)
+            if index:
+                dc.DrawLine(rect.x, 0, rect.x, rect.height)
+            if index == self.selection:
+                dc.SetBrush(wx.Brush(palette["selected"]))
+                dc.DrawRectangle(wx.Rect(rect.x, 0, rect.width + (index < len(self.choices) - 1), rect.height))
+            dc.SetTextForeground(palette["on_selected"] if index == self.selection else palette["text"])
+            dc.DrawLabel(fit_text(dc, label, rect.width - 8), rect, wx.ALIGN_CENTER)
 
     def _segment_rects(self, size):
-        if self.rows == 2:
-            top_height = size.height // 2
-            half_width = size.width // 2
-            return (
-                wx.Rect(0, 0, half_width, top_height),
-                wx.Rect(half_width, 0, size.width - half_width, top_height),
-                wx.Rect(0, top_height, size.width, size.height - top_height),
-            )
-        segment_width = size.width / max(1, len(self.choices))
+        # Longer options get a larger share, so no label is cut short.
+        weights = [self.GetTextExtent(choice).width + 24 for choice in self.choices]
+        edges = [0]
+        for weight in weights:
+            edges.append(edges[-1] + weight)
+        edges = [round(edge * size.width / edges[-1]) for edge in edges]
         return tuple(
-            wx.Rect(
-                int(round(index * segment_width)),
-                0,
-                max(
-                    1,
-                    int(round((index + 1) * segment_width))
-                    - int(round(index * segment_width)),
-                ),
-                size.height,
-            )
-            for index in range(len(self.choices))
+            wx.Rect(left, 0, max(1, right - left), size.height) for left, right in zip(edges, edges[1:])
         )
 
 
@@ -778,7 +634,7 @@ class PickerButton(wx.Control):
         self.symbol_reference = ""
         self.hovered = False
         self._pressed = False
-        self.SetMinSize(wx.Size(104, 32))
+        self.SetMinSize(wx.Size(104, 34))
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_LEFT_DOWN, self._on_left_down)
@@ -787,6 +643,8 @@ class PickerButton(wx.Control):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS):
+            self.Bind(event_type, lambda event: (self.Refresh(False), event.Skip()))
         self._refresh_label()
 
     def _refresh_label(self):
@@ -846,17 +704,15 @@ class PickerButton(wx.Control):
     def _on_paint(self, event):
         palette = _palette()
         dc = buffered_paint_dc(self)
-        background = self.GetParent().GetBackgroundColour()
-        dc.SetBackground(wx.Brush(background))
-        dc.Clear()
-        rect = self.GetClientRect().Deflate(1)
-        dc.SetPen(wx.Pen(ACCENT if self.hovered else palette["border"]))
-        dc.SetBrush(wx.Brush(palette["active"]))
-        dc.DrawRoundedRectangle(rect, 8)
+        paint_background(dc, self)
+        rect = self.GetClientRect()
+        dc.SetPen(wx.Pen(palette["accent"] if self.hovered or self.HasFocus() else palette["edge"]))
+        dc.SetBrush(wx.Brush(palette["field"]))
+        dc.DrawRectangle(rect)
         label_left = rect.x + 10
         if self.kind == "symbol":
             asset_id = self.symbol_reference or ICON_LABELS.get(self.value, "")
-            icon_box = wx.Rect(rect.x + 8, rect.y + 7, 18, 18)
+            icon_box = wx.Rect(rect.x + 8, rect.y + 8, 18, 18)
             if asset_id:
                 AssetPickerDialog._draw_icon(
                     dc,
@@ -868,17 +724,18 @@ class PickerButton(wx.Control):
             else:
                 dc.SetPen(wx.Pen(palette["muted"], 1))
                 dc.SetBrush(wx.TRANSPARENT_BRUSH)
-                dc.DrawRoundedRectangle(icon_box, 4)
+                dc.DrawRectangle(icon_box)
                 dc.DrawLine(icon_box.x + 5, icon_box.y + 9, icon_box.x + 13, icon_box.y + 9)
                 dc.DrawLine(icon_box.x + 9, icon_box.y + 5, icon_box.x + 9, icon_box.y + 13)
             label_left = icon_box.GetRight() + 8
         dc.SetTextForeground(palette["text"])
-        label_rect = wx.Rect(label_left, rect.y, max(0, rect.width - (label_left - rect.x) - 52), rect.height)
-        dc.DrawLabel(self.GetLabel(), label_rect, wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
-        dc.SetTextForeground(ACCENT if self.hovered else palette["muted"])
+        label_rect = wx.Rect(label_left, rect.y, max(0, rect.width - (label_left - rect.x) - 56), rect.height)
+        dc.DrawLabel(fit_text(dc, self.GetLabel(), label_rect.width), label_rect, wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
+        dc.SetFont(ui_font(wx, weight="medium"))
+        dc.SetTextForeground(palette["accent"])
         dc.DrawLabel(
             "Open",
-            wx.Rect(rect.x + rect.width - 40, rect.y, 33, rect.height),
+            wx.Rect(rect.x + rect.width - 52, rect.y, 42, rect.height),
             wx.ALIGN_RIGHT | wx.ALIGN_CENTER_VERTICAL,
         )
 
@@ -899,35 +756,26 @@ class ProfileRecallDialog(wx.Dialog):
         self._profiles = tuple(profiles)
         self.selected_profile_id = ""
         palette = _palette()
-        self.SetBackgroundColour(palette["window"])
+        self.SetBackgroundColour(palette["panel"])
         root = wx.BoxSizer(wx.VERTICAL)
-        heading = wx.StaticText(self, label="Load a {} profile".format(module_label))
-        heading.SetFont(heading.GetFont().Bold())
-        heading.SetForegroundColour(palette["text"])
-        root.Add(heading, 0, wx.ALL, 14)
-        helper = wx.StaticText(self, label="Choose a saved profile, then apply it to this tool. None keeps the current settings without an active profile.")
-        helper.SetForegroundColour(palette["muted"])
+        heading = styled_text(self, "Load a {} profile".format(module_label), scale=1.4, weight="medium")
+        root.Add(heading, 0, wx.LEFT | wx.RIGHT | wx.TOP, 20)
+        root.AddSpacer(8)
+        helper = styled_text(self, "Choose a saved profile, then apply it to this tool. None keeps the current settings without an active profile.", "muted")
         helper.Wrap(440)
-        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        row = wx.BoxSizer(wx.HORIZONTAL)
-        choice_label = wx.StaticText(self, label="Profile")
-        choice_label.SetForegroundColour(palette["text"])
-        row.Add(choice_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        root.Add(styled_text(self, "Profile", "muted", 0.93), 0, wx.LEFT | wx.RIGHT, 20)
+        root.AddSpacer(5)
         self._profile_ids = ("",) + tuple(profile.profile_id for profile in self._profiles)
         self.choice = ThemedChoice(
             self,
             choices=("None",) + tuple(profile.name for profile in self._profiles),
         )
-        self.choice.SetMinSize(wx.Size(300, 30))
+        self.choice.SetMinSize(wx.Size(300, 34))
         if selected_id in self._profile_ids:
             self.choice.SetSelection(self._profile_ids.index(selected_id))
-        row.Add(self.choice, 1, wx.EXPAND)
-        root.Add(row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        buttons = wx.BoxSizer(wx.HORIZONTAL)
-        buttons.AddStretchSpacer(1)
-        buttons.Add(KobeeAction(self, "Cancel", lambda: self.EndModal(wx.ID_CANCEL)), 0, wx.RIGHT, 7)
-        buttons.Add(KobeeAction(self, "Apply", self._apply, primary=True), 0)
-        root.Add(buttons, 0, wx.EXPAND | wx.ALL, 14)
+        root.Add(self.choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        add_dialog_footer(self, root, "Apply", self._apply)
         self.SetSizer(root)
         # A 210 px outer height leaves only 171 px of client space on Windows,
         # which squeezes this final action row down to a thin, unusable strip.
@@ -935,15 +783,6 @@ class ProfileRecallDialog(wx.Dialog):
         best_size = self.GetSize()
         self.SetMinSize(wx.Size(max(470, best_size.width), best_size.height))
         self.SetSize(wx.Size(max(500, best_size.width), best_size.height))
-        self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
-
-    def _on_char_hook(self, event):
-        # The painted Cancel action is not a native button, so wx cannot map
-        # Escape to it.
-        if event.GetKeyCode() == wx.WXK_ESCAPE:
-            self.EndModal(wx.ID_CANCEL)
-        else:
-            event.Skip()
 
     def _apply(self):
         index = self.choice.GetSelection()
@@ -956,7 +795,7 @@ class PreviewCanvas(wx.Panel):
 
     def __init__(self, parent):
         super().__init__(parent, style=wx.BORDER_NONE)
-        self.SetBackgroundColour(_palette()["controls"])
+        self.SetBackgroundColour(_palette()["board"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self._filled = ()
         self._strokes = ()
@@ -1053,7 +892,11 @@ class PreviewCanvas(wx.Panel):
         # Windows emits a stream of size events while the dialog settles or is
         # dragged. Re-fitting a dense QR/header preview for every event can
         # monopolise the UI thread, so rebuild once after the burst.
-        self._size_timer.StartOnce(80)
+        # Closing the editor can still resize it, and a timer started then
+        # would fire into a canvas that no longer exists.
+        owner = wx.GetTopLevelParent(self)
+        if not isinstance(owner, AsyncDialog) or owner.accepts_background_results():
+            self._size_timer.StartOnce(80)
         event.Skip()
 
     def _on_size_timer(self, event):
@@ -1184,27 +1027,13 @@ class PreviewCanvas(wx.Panel):
     def _on_paint(self, event):
         dc = buffered_paint_dc(self)
         palette = _palette()
-        background = palette["controls"]
+        background = palette["board"]
         dc.SetBackground(wx.Brush(background))
         dc.Clear()
         try:
             size = self.GetClientSize()
-            canvas_rect = wx.Rect(6, 6, max(1, size.width - 12), max(1, size.height - 12))
-            radius = 16
-            dc.SetPen(wx.Pen(palette["border"], 1))
-            dc.SetBrush(wx.Brush(palette["canvas"]))
-            dc.DrawRoundedRectangle(canvas_rect, radius)
-            dark = is_dark_mode(wx)
-            dot_colour = (
-                wx.Colour(93, 98, 92)
-                if dark
-                else wx.Colour(193, 187, 173)
-            )
-            dc.SetPen(wx.Pen(dot_colour, 1))
-            for x in range(canvas_rect.x + 7, canvas_rect.GetRight(), 14):
-                for y in range(canvas_rect.y + 7, canvas_rect.GetBottom(), 14):
-                    if self._inside_rounded_rect(x, y, canvas_rect, radius):
-                        dc.DrawPoint(x, y)
+            draw_grid(dc, size, palette["board_grid"])
+            draw_brackets(dc, wx.Rect(20, 20, max(1, size.width - 40), max(1, size.height - 32)), palette["mark"], length=16)
             filled, strokes, guides = self._cache
             # Geometry is fitted only when artwork or canvas size changes.
             # Native DC transforms keep wheel/drag events constant-time even
@@ -1214,7 +1043,7 @@ class PreviewCanvas(wx.Panel):
                 size.height // 2 + self._pan.y,
             )
             dc.SetUserScale(self._zoom, self._zoom)
-            foreground = palette["text"]
+            foreground = palette[PREVIEW_COLOURS.get(self._layer, "silk")]
             dc.SetPen(wx.Pen(foreground, 1))
             dc.SetBrush(wx.Brush(foreground))
             if filled:
@@ -1226,23 +1055,23 @@ class PreviewCanvas(wx.Panel):
                     dc.DrawLines(points + [points[0]])
             for index, points in enumerate(guides):
                 if len(points) > 1:
-                    colour = ACCENT if index == 0 else wx.Colour(145, 145, 145)
+                    colour = palette["mark"] if index == 0 else palette["board_edge"]
                     dc.SetPen(wx.Pen(colour, 1, wx.PENSTYLE_SHORT_DASH))
                     dc.DrawLines(points + [points[0]])
             if self._anchor is not None:
                 anchor = self._world_to_device(self._anchor)
                 x, y = round(anchor.x), round(anchor.y)
-                dc.SetPen(wx.Pen(ACCENT, 1))
+                dc.SetPen(wx.Pen(palette["mark"], 1))
                 dc.SetBrush(wx.TRANSPARENT_BRUSH)
                 dc.DrawCircle(x, y, 4)
                 dc.DrawLine(x - 8, y, x + 8, y)
                 dc.DrawLine(x, y - 8, x, y + 8)
             if self._transform_handler is not None and self._transform_corners:
-                dc.SetPen(wx.Pen(ACCENT,1,wx.PENSTYLE_SHORT_DASH)); dc.SetBrush(wx.TRANSPARENT_BRUSH)
+                dc.SetPen(wx.Pen(palette["mark"],1,wx.PENSTYLE_SHORT_DASH)); dc.SetBrush(wx.TRANSPARENT_BRUSH)
                 points=[wx.Point(round(item.x),round(item.y)) for item in self._transform_corners]
                 dc.DrawLines(points+[points[0]])
                 for point in points:
-                    dc.SetBrush(wx.Brush(ACCENT)); dc.DrawRectangle(point.x-4,point.y-4,8,8)
+                    dc.SetBrush(wx.Brush(palette["mark"])); dc.DrawRectangle(point.x-4,point.y-4,8,8)
                 top=wx.Point(round((points[0].x+points[1].x)/2),round((points[0].y+points[1].y)/2)); rotate=self._rotation_handle
                 dc.DrawLine(top.x,top.y,round(rotate.x),round(rotate.y)); dc.DrawCircle(round(rotate.x),round(rotate.y),5)
         except Exception:
@@ -1254,22 +1083,15 @@ class PreviewCanvas(wx.Panel):
             dc.SetBackground(wx.Brush(background))
             dc.Clear()
 
-    @staticmethod
-    def _inside_rounded_rect(x, y, rect, radius):
-        if rect.x + radius <= x <= rect.GetRight() - radius:
-            return True
-        if rect.y + radius <= y <= rect.GetBottom() - radius:
-            return True
-        centre_x = rect.x + radius if x < rect.x + radius else rect.GetRight() - radius
-        centre_y = rect.y + radius if y < rect.y + radius else rect.GetBottom() - radius
-        return (x - centre_x) ** 2 + (y - centre_y) ** 2 <= radius ** 2
-
 
 class FlowText(wx.StaticText):
     """Guidance text that wraps to its card instead of to a fixed width."""
 
     def __init__(self, page, label="", beside=None):
         super().__init__(page._active_parent, label=label)
+        self.SetFont(ui_font(wx, 0.93))
+        self.SetForegroundColour(_palette()["muted"])
+        self.keep_colour = True
         self._page = page
         self._beside = beside
         self._flowing = False
@@ -1285,7 +1107,7 @@ class FlowText(wx.StaticText):
             self._page._schedule_layout()
 
     def flow(self):
-        width = self.GetParent().GetClientSize().width - 24
+        width = self.GetParent().GetClientSize().width - 40
         if self._beside is not None:
             width -= self._beside.GetSize().width + 8
         self._flowing = True
@@ -1319,27 +1141,23 @@ class ToolPage(wx.Panel):
         self._content_widgets = {}
         self._active_parent = self
         self._card_layout_columns = 1
+        self._section_titles = {}
         self.cards = []
         self.flow_texts = []
         self.sections = []
         self.section_buttons = {}
         self._layout_pending = False
         self._scroll_to_top = False
-        self.SetBackgroundColour(_palette()["controls"])
-        self.root = wx.BoxSizer(wx.HORIZONTAL)
+        self.SetBackgroundColour(_palette()["panel"])
+        # One section is open at a time. The others are single rows above or
+        # below it, so their order never changes.
+        self.root = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.root)
-        self.section_bar = wx.Panel(self)
-        self.section_bar.SetBackgroundColour(_palette()["subnav"])
-        self.section_bar.SetMinSize(wx.Size(138, -1))
-        self.section_sizer = wx.BoxSizer(wx.VERTICAL)
-        self.section_bar.SetSizer(self.section_sizer)
-        self.section_sizer.AddSpacer(12)
-        self.root.Add(self.section_bar, 0, wx.EXPAND)
         self.content = wx.ScrolledWindow(
             self,
             style=wx.VSCROLL | wx.TAB_TRAVERSAL | wx.BORDER_NONE,
         )
-        self.content.SetBackgroundColour(_palette()["controls"])
+        self.content.SetBackgroundColour(_palette()["panel"])
         self.content.SetScrollRate(0, 12)
         if hasattr(self.content, "ShowScrollbars"):
             never = getattr(wx, "SHOW_SB_NEVER", 0)
@@ -1352,14 +1170,13 @@ class ToolPage(wx.Panel):
             self.content,
             style=wx.TAB_TRAVERSAL | wx.BORDER_NONE | wx.CLIP_CHILDREN,
         )
-        self.content_panel.SetBackgroundColour(_palette()["controls"])
+        self.content_panel.SetBackgroundColour(_palette()["panel"])
         columns = wx.BoxSizer(wx.HORIZONTAL)
         self.columns_sizer = columns
         self.card_columns = (wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL))
-        columns.Add(self.card_columns[0], 1, wx.EXPAND | wx.RIGHT, 6)
-        columns.Add(self.card_columns[1], 1, wx.EXPAND | wx.LEFT, 6)
+        columns.Add(self.card_columns[0], 1, wx.EXPAND)
+        columns.Add(self.card_columns[1], 1, wx.EXPAND)
         self.content_panel.SetSizer(columns)
-        self.root.Add(self.content, 1, wx.EXPAND | wx.ALL, 14)
         self._build()
         self._build_section_nav()
         self._update_card_layout(force=True)
@@ -1386,12 +1203,11 @@ class ToolPage(wx.Panel):
         # the viewport while retaining a taller virtual size, leaving controls
         # clipped or overlapping instead of making them scrollable.
         viewport = self.content.GetClientSize()
-        if self.flow_texts:
-            # Cards need their real width before guidance can wrap to it.
-            self.content_panel.SetSize(wx.Size(max(1, viewport.width), self.content_panel.GetSize().height))
-            self.content_panel.Layout()
-            for text in self.flow_texts:
-                text.flow()
+        # Fields and guidance need the card's real width to know their height.
+        self.content_panel.SetSize(wx.Size(max(1, viewport.width), self.content_panel.GetSize().height))
+        self.content_panel.Layout()
+        for text in self.flow_texts:
+            text.flow()
         content_height = max(1, self.columns_sizer.CalcMin().height)
         content_size = wx.Size(
             max(1, viewport.width),
@@ -1405,74 +1221,44 @@ class ToolPage(wx.Panel):
             self.content.Scroll(0, 0)
 
     def _card(self, title):
-        card = SettingsCard(self.content_panel, title)
         section = self._section_for_card(title)
         if section not in self.sections:
             self.sections.append(section)
+            title = title if section in ("Basics", "Graphic file", "Cleanup") else section
+            self._section_titles[section] = title
+        card = SettingsCard(self.content_panel, title)
         self.cards.append((card, section))
         self._active_parent = card
         return card.body
 
-    def _cleanup_example(self, parent, title, filename):
-        """Return a labelled, bounded before/after reference image box."""
-        frame = wx.StaticBox(parent, label=title)
-        sizer = wx.StaticBoxSizer(frame, wx.VERTICAL)
-        image_path = Path(__file__).resolve().parents[1] / "resources" / "ReferenceImages" / filename
-        try:
-            image = wx.Image(str(image_path), wx.BITMAP_TYPE_PNG)
-            if not image.IsOk():
-                raise ValueError("invalid image")
-            scale = min(220 / image.GetWidth(), 145 / image.GetHeight(), 1.0)
-            image = image.Scale(
-                max(1, round(image.GetWidth() * scale)),
-                max(1, round(image.GetHeight() * scale)),
-                wx.IMAGE_QUALITY_HIGH,
-            )
-            preview = wx.StaticBitmap(frame, bitmap=wx.Bitmap(image))
-            sizer.Add(preview, 0, wx.ALIGN_CENTER | wx.ALL, 7)
-        except Exception:
-            # Keep the cleanup action usable even if a hand-edited package is
-            # missing its optional explanatory artwork.
-            sizer.Add(wx.StaticText(frame, label="Example image unavailable"), 0, wx.ALL, 12)
-        return sizer
+    def _label(self, text):
+        """Create the small muted label used above a field."""
+        return styled_text(self._active_parent, text, "muted", 0.93)
 
-    def _add_cleanup_operation(self, box, title, description, operation, before_image, after_image):
-        """Build one clear cleanup row with actions and visual consequences."""
-        heading = wx.StaticText(self._active_parent, label=title)
-        heading.SetFont(heading.GetFont().Bold())
-        box.Add(heading, 0, wx.TOP | wx.BOTTOM, 3)
-        note = FlowText(self, label=description)
-        box.Add(note, 0, wx.EXPAND | wx.BOTTOM, 8)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
-        actions.Add(
-            KobeeAction(
-                self._active_parent,
-                "Selected footprints",
-                lambda: self.dialog.run_board_cleanup(operation, "selected"),
-                primary=True,
-            ),
-            0,
-            wx.RIGHT,
-            7,
-        )
-        actions.Add(
-            KobeeAction(
-                self._active_parent,
-                "Whole board",
-                lambda: self.dialog.run_board_cleanup(operation, "board"),
-            ),
-            0,
-        )
-        box.Add(actions, 0, wx.EXPAND | wx.BOTTOM, 8)
+    def _add_cleanup_operation(self, title, description, operation, before, after):
+        """Build one cleanup with its visual consequences and actions."""
+        box = self._card(title)
+        box.Add(FlowText(self, label=description), 0, wx.EXPAND | wx.BOTTOM, 14)
         examples = wx.BoxSizer(wx.HORIZONTAL)
-        examples.Add(self._cleanup_example(self._active_parent, "Before", before_image), 1, wx.EXPAND | wx.RIGHT, 6)
-        examples.Add(self._cleanup_example(self._active_parent, "After", after_image), 1, wx.EXPAND | wx.LEFT, 6)
-        box.Add(examples, 0, wx.EXPAND | wx.BOTTOM, 12)
+        for label, example in (("Before", before), ("After", after)):
+            column = wx.BoxSizer(wx.VERTICAL)
+            column.Add(self._label(label), 0, wx.BOTTOM, 6)
+            column.Add(CleanupPicture(self._active_parent, **example), 1, wx.EXPAND)
+            examples.Add(column, 1, wx.EXPAND | (wx.RIGHT if label == "Before" else 0), 16)
+        box.Add(examples, 1, wx.EXPAND | wx.BOTTOM, 16)
+        actions = wx.BoxSizer(wx.HORIZONTAL)
+        for label, scope in (("Selected footprints", "selected"), ("Whole board", "board")):
+            button = KobeeAction(
+                self._active_parent, label,
+                lambda value=scope: self.dialog.run_board_cleanup(operation, value),
+                primary=scope == "selected",
+            )
+            actions.Add(button, 0, wx.RIGHT, 10)
+        box.Add(actions, 0, wx.EXPAND)
 
     def _desired_card_columns(self):
-        # Cards belong to explicit sidebar sections. One focused card per
-        # section keeps the settings readable without stealing preview width.
-        return 1
+        """Only the full-width cleanup page has room for cards side by side."""
+        return 2 if self.label == "Cleanup" and self.GetClientSize().width >= 700 else 1
 
     def _update_card_layout(self, force=False):
         columns = self._desired_card_columns()
@@ -1484,21 +1270,18 @@ class ToolPage(wx.Panel):
                 column.Detach(index)
         section_counts = {}
         for card, section in self.cards:
-            index = section_counts.get(section, 0) % columns
-            section_counts[section] = section_counts.get(section, 0) + 1
-            self.card_columns[index].Add(card, 0, wx.EXPAND | wx.BOTTOM, 12)
-        self.card_columns[0].AddStretchSpacer(1)
-        if columns == 2:
-            self.card_columns[1].AddStretchSpacer(1)
-        left_column_item = self.columns_sizer.GetItem(self.card_columns[0])
+            position = section_counts.get(section, 0)
+            section_counts[section] = position + 1
+            card.line = None if not position else "left" if columns == 2 else "top"
+            self.card_columns[position % columns].Add(card, 0, wx.EXPAND)
         right_column_item = self.columns_sizer.GetItem(self.card_columns[1])
-        if left_column_item is not None:
-            left_column_item.SetProportion(1)
-        if right_column_item is not None:
-            right_column_item.SetProportion(1 if columns == 2 else 0)
+        right_column_item.SetProportion(columns - 1)
 
     def _on_size(self, event):
         self._update_card_layout()
+        height = 50 if self.GetClientSize().height - 50 * (len(self.sections) - 1) >= 330 else 36
+        for button in self.section_buttons.values():
+            button.SetMinSize(wx.Size(-1, height))
         self._schedule_layout()
         event.Skip()
 
@@ -1521,6 +1304,10 @@ class ToolPage(wx.Panel):
             return "Advanced"
         if title == "Array":
             return "Array"
+        if title in ("Graphic file", "Transform"):
+            return "Graphic file"
+        if title.startswith("Remove "):
+            return "Cleanup"
         if title == "Designator automation":
             return "Designators"
         if "header" in title.lower():
@@ -1531,49 +1318,89 @@ class ToolPage(wx.Panel):
 
     def _build_section_nav(self):
         for section in self.sections:
-            button = KobeeTab(
-                self.section_bar,
-                section,
+            self.section_buttons[section] = SectionRow(
+                self,
+                self._section_titles[section],
+                lambda value=section: self._section_summary(value),
                 lambda value=section: self._show_section(value),
-                kind="side",
             )
-            self.section_sizer.Add(button, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 7)
-            self.section_buttons[section] = button
-        self.section_sizer.AddStretchSpacer(1)
+
+    def _section_summary(self, section):
+        """Describe a closed section in a few words."""
+        def chosen(key):
+            control = self.controls.get(key)
+            return control.GetStringSelection() if control is not None else ""
+
+        if section == "Container":
+            shape = self._effective_shape_choice()
+            return shape if shape == "No container" else "{}, {}".format(shape, chosen("ShapeVariantChoice").lower())
+        if section == "Typography":
+            name = self._selected_font_renderer(self.controls["FontComboBox"]).replace("-Regular", "")
+            return "{}, {:g} {}".format(name, self.controls["HeightCtrl"].GetValue(), self.measurement_unit.value)
+        if section == "Advanced":
+            enabled = [
+                name for key, name in (
+                    ("UnderlineCheckbox", "Underline"), ("OverlineCheckbox", "overline"), ("inlineFormatTextbox", "formatting"),
+                ) if self.controls[key].GetValue()
+            ]
+            return ", ".join(enabled).capitalize() or "Off"
+        if section == "Array":
+            return "{}, {}".format(
+                self.controls["ComponentArrayCountCtrl"].GetValue(), chosen("ComponentArrayOrientationChoice").lower())
+        if section == "Basics" and self.label == "Designators":
+            return "{}, {}".format(chosen("ContentModeChoice"), chosen("ContentLayoutChoice").lower())
+        if section == "Basics" and "HeaderPinCountCtrl" in self.controls:
+            return "{} pins, {}".format(self.controls["HeaderPinCountCtrl"].GetValue(), chosen("HeaderPitchChoice"))
+        if section == "Basics":
+            text = self.controls.get("VariableTemplateText") or self.controls.get("MultiLineText")
+            return ", ".join(text.GetValue().split("\n")) if text is not None else ""
+        return chosen({
+            "Spacing": "HeaderOpeningChoice",
+            "Safe zone": "ComponentPresetChoice",
+            "Sections": "MultiPartStartCapChoice",
+            "Designators": "DesignatorScopeChoice",
+        }.get(section, ""))
+
+    def refresh_summaries(self):
+        for button in self.section_buttons.values():
+            if button.IsShown():
+                button.Refresh(False)
 
     def _show_section(self, section):
         self._update_card_layout()
-        visible_cards = [
-            card for card, card_section in self.cards if card_section == section
-        ]
         for card, card_section in self.cards:
             card.Show(card_section == section)
-        left_column_item = self.columns_sizer.GetItem(self.card_columns[0])
-        right_column_item = self.columns_sizer.GetItem(self.card_columns[1])
-        if left_column_item is not None:
-            left_column_item.SetProportion(1)
-        if right_column_item is not None:
-            right_column_item.SetProportion(0 if len(visible_cards) == 1 else 1)
+        self.root.Clear()
+        opened = False
+        previous = None
         for name, button in self.section_buttons.items():
-            button.set_active(name == section)
+            active = name == section
+            button.set_active(active)
+            button.Show(not active)
+            button.line_below = not opened
+            window = self.content if active else button
+            self.root.Add(window, 1 if active else 0, wx.EXPAND)
+            if previous is not None:
+                window.MoveAfterInTabOrder(previous)
+            previous = window
+            opened = opened or active
         self._schedule_layout(scroll_to_top=True)
 
-    def _grid(self, box, columns=1):
-        grid = wx.FlexGridSizer(0, columns * 2, 7, 6)
-        for index in range(columns):
-            grid.AddGrowableCol(index * 2 + 1)
-        box.Add(grid, 0, wx.EXPAND)
-        return grid
+    def _grid(self, box):
+        """Add a group of labelled fields to ``box``."""
+        fields = FieldFlow()
+        box.Add(fields, 0, wx.EXPAND | wx.BOTTOM, FieldFlow.ROW_GAP)
+        return fields
 
-    def _add(self, grid, key, label, control):
-        field_label = wx.StaticText(self._active_parent, label=label)
-        field_label.Wrap(92)
+    def _add(self, grid, key, label, control, wide=None):
+        """Add a field. An empty ``label`` suits a control that names itself."""
+        field_label = self._label(label)
         field_label.SetToolTip(label)
-        grid.Add(field_label, 0, wx.ALIGN_CENTER_VERTICAL)
-        numeric = isinstance(control, (wx.SpinCtrl, wx.SpinCtrlDouble, ThemedSpinCtrl, ThemedSpinCtrlDouble))
-        grid.Add(control, 0 if numeric else 1, (wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL) if numeric else wx.EXPAND)
+        if wide is None:
+            wide = isinstance(control, (EditorTextField, SegmentedChoice))
+        grid.add_field(field_label, control, wide)
         self.controls[key] = control
-        control.SetName(label)
+        control.SetName(label or control.GetLabel())
         self.field_widgets[key] = (field_label, control)
         if key in MEASUREMENT_SETTING_KEYS:
             self._measurement_labels[key] = label
@@ -1601,15 +1428,15 @@ class ToolPage(wx.Panel):
 
     def choice(self, choices, value=None):
         control = ThemedChoice(self._active_parent, choices=tuple(choices))
-        control.SetMinSize(wx.Size(164, 30))
+        control.SetMinSize(wx.Size(112, 34))
         if value is not None:
             control.SetStringSelection(str(value))
         elif control.GetCount():
             control.SetSelection(0)
         return control
 
-    def segmented(self, choices, value, rows=1):
-        return SegmentedChoice(self._active_parent, choices, value, rows=rows)
+    def segmented(self, choices, value):
+        return SegmentedChoice(self._active_parent, choices, value)
 
     def spin(self, minimum, maximum, value, increment=0.1, digits=2):
         control = ThemedSpinCtrlDouble(
@@ -1624,7 +1451,7 @@ class ToolPage(wx.Panel):
         control._kobee_mm_range = (float(minimum), float(maximum))
         control._kobee_mm_increment = float(increment)
         control._kobee_mm_digits = int(digits)
-        control.SetMinSize(wx.Size(120, 30))
+        control.SetMinSize(wx.Size(112, 34))
         return control
 
     def _unit_label(self, label):
@@ -1680,7 +1507,7 @@ class ToolPage(wx.Panel):
         return ThemedSpinCtrl(self._active_parent, min=minimum, max=maximum, initial=value)
 
     def text(self, value="", multiline=False):
-        return RoundedTextField(self._active_parent, value=value, multiline=multiline)
+        return EditorTextField(self._active_parent, value=value, multiline=multiline)
 
     def checkbox(self, label, value=False):
         return ThemedCheckBox(self._active_parent, label=label, value=value)
@@ -1689,18 +1516,15 @@ class ToolPage(wx.Panel):
         """Build an explicit text/symbol flow instead of two ambiguous pickers."""
         self._content_card = self._active_parent
         if icon:
-            mode_label = wx.StaticText(self._active_parent, label="Make")
-            mode_choice = self.segmented(
-                ("Label", "Label + symbol", "Symbol only"), "Label", rows=2
-            )
-            box.Add(mode_label, 0, wx.TOP | wx.BOTTOM, 7)
-            box.Add(mode_choice, 0, wx.EXPAND | wx.BOTTOM, 9)
+            mode_choice = self.segmented(("Label", "Label + symbol", "Symbol only"), "Label")
+            mode_choice.SetName("Make")
+            box.Add(mode_choice, 0, wx.EXPAND | wx.BOTTOM, 13)
             self.controls["ContentModeChoice"] = mode_choice
             self._bind(mode_choice)
             mode_choice.Bind(wx.EVT_CHOICE, self._on_content_mode_changed)
 
         if preset:
-            preset_label = wx.StaticText(self._active_parent, label="Quick label")
+            preset_label = self._label("Quick label")
             preset_button = PickerButton(
                 self._active_parent,
                 "Choose a quick label",
@@ -1708,29 +1532,26 @@ class ToolPage(wx.Panel):
                 kind="preset",
                 callback=self._choose_preset,
             )
-            box.Add(preset_label, 0, wx.BOTTOM, 4)
-            box.Add(preset_button, 0, wx.EXPAND | wx.BOTTOM, 9)
+            box.Add(preset_label, 0, wx.BOTTOM, 5)
+            box.Add(preset_button, 0, wx.EXPAND | wx.BOTTOM, 13)
             self._content_widgets["preset"] = (preset_label, preset_button)
             self.controls["PresetLabelChoice"] = preset_button
 
-        text_label = wx.StaticText(
-            self._active_parent,
-            label="Labels (one per line)" if self.mode in ("2.54 mm Pin Header", "Component Array") else "Label text",
-        )
+        text_label = self._label("Labels (one per line)" if self.mode in ("2.54 mm Pin Header", "Component Array") else "Label text")
         text = self.text(MODE_DEFAULTS[self.mode]["MultiLineText"], multiline)
         # Header and array labels are the places where users routinely enter
         # several lines.  Give those editors enough height to read and edit
         # the list without taking space from the live preview.
         if multiline and self.mode in ("2.54 mm Pin Header", "Component Array"):
             text.SetMinSize(wx.Size(104, 112))
-        box.Add(text_label, 0, wx.TOP | wx.BOTTOM, 4)
-        box.Add(text, 0, wx.EXPAND | wx.BOTTOM, 9)
+        box.Add(text_label, 0, wx.BOTTOM, 5)
+        box.Add(text, 0, wx.EXPAND | wx.BOTTOM, 13)
         self._content_widgets["text"] = (text_label, text)
         self.controls["MultiLineText"] = text
         self._bind(text)
 
         if icon:
-            symbol_label = wx.StaticText(self._active_parent, label="Symbol")
+            symbol_label = self._label("Symbol")
             icon_button = PickerButton(
                 self._active_parent,
                 "Choose a symbol",
@@ -1739,18 +1560,18 @@ class ToolPage(wx.Panel):
                 callback=self._choose_icon,
                 symbol_catalog=self.dialog.symbol_catalog,
             )
-            box.Add(symbol_label, 0, wx.BOTTOM, 4)
-            box.Add(icon_button, 0, wx.EXPAND | wx.BOTTOM, 9)
+            box.Add(symbol_label, 0, wx.BOTTOM, 5)
+            box.Add(icon_button, 0, wx.EXPAND | wx.BOTTOM, 13)
             self._content_widgets["symbol"] = (symbol_label, icon_button)
             self.controls["IconChoice"] = icon_button
 
-        if subtitle:
+        if subtitle or icon:
             grid = self._grid(box)
+        if subtitle:
             self._add(grid, "ContentLayoutChoice", "Text layout", self.choice(CONTENT_LAYOUT_LABELS, "Single text"))
             self._add(grid, "SubtitleCtrl", "Subtitle", self.text(""))
             self.controls["ContentLayoutChoice"].Bind(wx.EVT_CHOICE, self._on_content_layout_changed)
         if icon:
-            grid = self._grid(box)
             self._add(grid, "IconPositionChoice", "Symbol position", self.choice(("Left of text", "Right of text", "Above text", "Below text"), "Left of text"))
             icon_height = self._add(grid, "IconHeightCtrl", "Symbol size (mm)", self.spin(0, 20, 0, 0.1))
             icon_height._kobee_auto_value_resolver = lambda: self.controls["HeightCtrl"].GetValue()
@@ -1941,7 +1762,6 @@ class ToolPage(wx.Panel):
             label, _control = self.field_widgets["FeatureSizeCtrl"]
             self._measurement_labels["FeatureSizeCtrl"] = feature_labels[shape]
             label.SetLabel(self._unit_label(feature_labels[shape]))
-            label.Wrap(108)
         if independent:
             start_label, _control = self.field_widgets["StartCapChoice"]
             end_label, _control = self.field_widgets["EndCapChoice"]
@@ -1951,8 +1771,6 @@ class ToolPage(wx.Panel):
             else:
                 start_label.SetLabel("Left edge")
                 end_label.SetLabel("Right edge")
-            start_label.Wrap(108)
-            end_label.Wrap(108)
         self._schedule_layout()
 
     def _update_text_details_ui(self):
@@ -1974,12 +1792,10 @@ class ToolPage(wx.Panel):
         self._schedule_layout()
 
     def _add_formatting_hint(self, box):
-        self.formatting_hint = wx.StaticText(
-            self._active_parent,
-            label="D_{0} subscript · V^{2} superscript\n~{RESET} overline · !{text} underline",
+        self.formatting_hint = self._label(
+            "D_{0} subscript · V^{2} superscript\n~{RESET} overline · !{text} underline"
         )
-        self.formatting_hint.Wrap(260)
-        box.Add(self.formatting_hint, 0, wx.EXPAND | wx.TOP, 10)
+        box.Add(self.formatting_hint, 0, wx.EXPAND | wx.BOTTOM, 13)
 
     def _on_text_details_changed(self, event):
         self._update_text_details_ui()
@@ -2167,9 +1983,8 @@ class ToolPage(wx.Panel):
         self.font_favourite.SetToolTip(
             "Favourite fonts appear first in every Kobee typeface picker."
         )
-        box.Add(self.font_favourite, 0, wx.TOP | wx.BOTTOM, 7)
-        self.font_availability_warning = wx.StaticText(self._active_parent, label="")
-        self.font_availability_warning.SetForegroundColour(wx.Colour(190, 55, 45))
+        box.Add(self.font_favourite, 0, wx.BOTTOM, 4)
+        self.font_availability_warning = styled_text(self._active_parent, "", "error", 0.93)
         self.font_availability_warning.SetToolTip("")
         box.Add(self.font_availability_warning, 0, wx.EXPAND | wx.BOTTOM, 4)
         font_choice.Bind(wx.EVT_CHOICE, self._on_font_changed)
@@ -2243,7 +2058,7 @@ class ToolPage(wx.Panel):
             raw.SetMinSize(wx.Size(120, 118))
             raw.SetHint("Type label text, then choose a project value below to add its placeholder.")
             self._add(grid, "VariableTemplateText", "Template text", raw)
-            # Bind the native editor as well as the rounded wrapper. Cocoa can
+            # Bind the native editor as well as its wrapper. Cocoa can
             # defer the wrapper's relayed event until focus changes; the live
             # preview must reflect ordinary typing straight away.
             raw.editor.Bind(wx.EVT_TEXT, self._on_variable_template_text_changed)
@@ -2313,7 +2128,7 @@ class ToolPage(wx.Panel):
             self._add(multipart_grid, "MultiPartSeparatorChoice", "Section separator", self.choice(("\\", "/", "|"), "\\"))
             self._add(multipart_grid, "MultiPartGapCtrl", "Section gap (mm)", self.spin(0, 20, 0.35, 0.05))
             self._add(multipart_grid, "MultiPartSeparatorDepthCtrl", "Slash depth (mm)", self.spin(0, 20, 0.75, 0.05))
-            multipart.Add(wx.StaticText(self._active_parent, label="Per-section horizontal padding"), 0, wx.TOP | wx.BOTTOM, 8)
+            multipart.Add(self._label("Per-section horizontal padding"), 0, wx.TOP | wx.BOTTOM, 8)
             padding_grid = self._grid(multipart)
             self._add(padding_grid, "MultiPartStartLeftPaddingCtrl", "Start left (mm)", self.spin(0, 100, 1.2, 0.1))
             self._add(padding_grid, "MultiPartStartRightPaddingCtrl", "Start right (mm)", self.spin(0, 100, 1.2, 0.1))
@@ -2336,14 +2151,14 @@ class ToolPage(wx.Panel):
             self._build_typography(padding=True, width=True)
             details = self._card("Text details")
             details_grid = self._grid(details)
-            self._add(details_grid, "UnderlineCheckbox", "Underline", self.checkbox("Enable", False))
+            self._add(details_grid, "UnderlineCheckbox", "", self.checkbox("Underline", False), wide=True)
             self._add(details_grid, "UnderlineThicknessCtrl", "Underline thickness (mm)", self.spin(0.05, 5, 0.15, 0.05))
             self._add(details_grid, "UnderlineGapCtrl", "Underline gap (mm)", self.spin(0, 10, 0.12, 0.05))
-            self._add(details_grid, "OverlineCheckbox", "Overline", self.checkbox("Enable", False))
+            self._add(details_grid, "OverlineCheckbox", "", self.checkbox("Overline", False), wide=True)
             self._add(details_grid, "OverlineThicknessCtrl", "Overline thickness (mm)", self.spin(0.05, 5, 0.15, 0.05))
             self._add(details_grid, "OverlineGapCtrl", "Overline gap (mm)", self.spin(0, 10, 0.12, 0.05))
             self.controls["OverlineCheckbox"].Bind(wx.EVT_CHECKBOX, self._on_text_details_changed)
-            markup = self._add(details_grid, "inlineFormatTextbox", "Text formatting", self.checkbox("Enable", False))
+            markup = self._add(details_grid, "inlineFormatTextbox", "", self.checkbox("Text formatting", False), wide=True)
             markup.SetToolTip("KiCad syntax: D_{0} for subscript, V^{2} for superscript, ~{RESET} for overline, !{text} for underline.")
             self._add(details_grid, "lineoverStyleChoice", "Overline style", self.choice(("Square", "Rounded"), "Rounded"))
             self._add(details_grid, "lineoverThicknessCtrl", "Overline weight", self.integer_spin(1, 10, 1))
@@ -2359,21 +2174,21 @@ class ToolPage(wx.Panel):
             self._update_content_ui()
             extras = self._card("Text details")
             grid = self._grid(extras)
-            self._add(grid, "UnderlineCheckbox", "Underline", self.checkbox("Enable", False))
+            self._add(grid, "UnderlineCheckbox", "", self.checkbox("Underline", False), wide=True)
             self._add(grid, "UnderlineThicknessCtrl", "Underline thickness (mm)", self.spin(0.05, 5, 0.15, 0.05))
             self._add(grid, "UnderlineGapCtrl", "Underline gap (mm)", self.spin(0, 10, 0.12, 0.05))
-            self._add(grid, "OverlineCheckbox", "Overline", self.checkbox("Enable", False))
+            self._add(grid, "OverlineCheckbox", "", self.checkbox("Overline", False), wide=True)
             self._add(grid, "OverlineThicknessCtrl", "Overline thickness (mm)", self.spin(0.05, 5, 0.15, 0.05))
             self._add(grid, "OverlineGapCtrl", "Overline gap (mm)", self.spin(0, 10, 0.12, 0.05))
             self.controls["OverlineCheckbox"].Bind(wx.EVT_CHECKBOX, self._on_text_details_changed)
-            markup = self._add(grid, "inlineFormatTextbox", "Text formatting", self.checkbox("Enable", False))
+            markup = self._add(grid, "inlineFormatTextbox", "", self.checkbox("Text formatting", False), wide=True)
             markup.SetToolTip("KiCad syntax: D_{0} for subscript, V^{2} for superscript, ~{RESET} for overline, !{text} for underline.")
             self._add(grid, "lineoverStyleChoice", "Overline style", self.choice(("Square", "Rounded"), "Rounded"))
             lineover = self.integer_spin(1, 10, 1)
             self._add(grid, "lineoverThicknessCtrl", "Overline weight", lineover)
             self._add_formatting_hint(extras)
             character_row = wx.BoxSizer(wx.HORIZONTAL)
-            character_row.Add(wx.StaticText(self._active_parent, label="Insert"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+            character_row.Add(self._label("Insert"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
             for character in ("Ω", "μ", "²", "°", "№", "/", "\\"):
                 button = ThemedTextButton(
                     self._active_parent,
@@ -2381,7 +2196,7 @@ class ToolPage(wx.Panel):
                     lambda value=character: self._insert_character(value),
                 )
                 character_row.Add(button, 0, wx.RIGHT, 4)
-            extras.Add(character_row, 0, wx.EXPAND | wx.TOP, 16)
+            extras.Add(character_row, 0, wx.EXPAND)
             self.controls["UnderlineCheckbox"].Bind(
                 wx.EVT_CHECKBOX, self._on_text_details_changed
             )
@@ -2397,8 +2212,8 @@ class ToolPage(wx.Panel):
             self._header_fitted = {}
             pitch_choice = self._add(grid, "HeaderPitchChoice", "Pitch", self.choice(HEADER_PITCH_CHOICES, "2.54 mm"))
             custom_pitch = self._add(grid, "HeaderCustomPitchCtrl", "Custom pitch (mm)", self.spin(0.5, 20, 2.54, 0.01))
-            self.header_pitch_limit = wx.StaticText(self._active_parent, label="")
-            content.Add(self.header_pitch_limit, 0, wx.EXPAND | wx.TOP, 7)
+            self.header_pitch_limit = self._label("")
+            content.Add(self.header_pitch_limit, 0, wx.EXPAND)
             pin_count = self._add(grid, "HeaderPinCountCtrl", "Pins", self.integer_spin(1, 40, 4))
             orientation = self._add(grid, "HeaderOrientationChoice", "Orientation", self.choice(("Vertical", "Horizontal"), "Vertical"))
             self._add(grid, "HeaderPinSideChoice", "Pins on", self.choice(("Left", "Right"), "Left"))
@@ -2522,9 +2337,9 @@ class ToolPage(wx.Panel):
                 label="No file selected. Choose a PNG or SVG, or use a reusable graphic below.",
             )
             source.Add(self.graphic_source_status, 0, wx.EXPAND | wx.BOTTOM, 10)
-            source.Add(wx.StaticText(self._active_parent, label="Reusable graphics"), 0, wx.BOTTOM, 4)
+            source.Add(self._label("Reusable graphics"), 0, wx.BOTTOM, 5)
             grid = self._grid(source)
-            search = self._add(grid, "GraphicSearchCtrl", "Search", ThemedTextField(self._active_parent))
+            search = self._add(grid, "GraphicSearchCtrl", "Search", ThemedTextField(self._active_parent), wide=True)
             search.SetDescriptiveText("Name, category, or scope")
             choices = tuple("{}  ·  {}".format(item.name, item.scope) for item in self._graphic_visible_assets) or ("No reusable graphics",)
             asset_choice = self._add(grid, "GraphicAssetChoice", "Graphic", self.choice(choices, choices[0]))
@@ -2532,12 +2347,12 @@ class ToolPage(wx.Panel):
             grid = self._grid(transform)
             graphic_width = self._add(grid, "GraphicWidthCtrl", "Width (mm)", self.spin(0.1, 1000, 20, 0.1))
             graphic_height = self._add(grid, "GraphicHeightCtrl", "Height (mm)", self.spin(0.1, 1000, 20, 0.1))
-            aspect_lock = self._add(grid, "GraphicAspectLock", "Aspect ratio", self.checkbox("Lock aspect ratio", True))
+            aspect_lock = self._add(grid, "GraphicAspectLock", "", self.checkbox("Lock aspect ratio", True), wide=True)
             self._add(grid, "GraphicOffsetXCtrl", "Anchor X (mm)", self.spin(-1000, 1000, 0, 0.1))
             self._add(grid, "GraphicOffsetYCtrl", "Anchor Y (mm)", self.spin(-1000, 1000, 0, 0.1))
             self._add(grid, "GraphicRotationCtrl", "Rotation (degrees)", self.spin(-360, 360, 0, 1))
-            self._add(grid, "GraphicMirrorHorizontal", "Mirror", self.checkbox("Horizontal", False))
-            self._add(grid, "GraphicMirrorVertical", "Mirror", self.checkbox("Vertical", False))
+            self._add(grid, "GraphicMirrorHorizontal", "", self.checkbox("Mirror horizontally", False))
+            self._add(grid, "GraphicMirrorVertical", "", self.checkbox("Mirror vertically", False))
             note = FlowText(self, label="Use Settings → Asset library only to save, edit, or organise reusable graphics.")
             transform.Add(note, 0, wx.EXPAND | wx.TOP, 12)
             search.Bind(wx.EVT_TEXT, self._on_graphic_search_changed)
@@ -2549,28 +2364,26 @@ class ToolPage(wx.Panel):
             self._graphic_aspect_ratio = 1.0; self._updating_graphic_size = False
             self._on_graphic_asset_changed(None)
         elif self.family == "board_tools":
-            box = self._card("Board cleanup" if self.label == "Cleanup" else "Designator automation")
             if self.dialog.editor_session is None:
-                box.Add(FlowText(self, label="Open Kobee Studio from KiCad PCB Editor to use board tools."), 0, wx.ALL, 8)
+                box = self._card(self.label)
+                box.Add(FlowText(self, label="Open Kobee Studio from KiCad PCB Editor to use board tools."), 0, wx.EXPAND)
             elif self.label == "Cleanup":
-                box.Add(FlowText(self, label="Safely update selected footprints or the whole board in one undoable KiCad operation."), 0, wx.BOTTOM, 12)
                 self._add_cleanup_operation(
-                    box,
                     "Remove designators",
                     "Hide native reference fields and remove linked Kobee designator labels. Component silkscreen remains unchanged.",
                     "designators",
-                    "RemoveDesignatorBefore.png",
-                    "RemoveDesignatorAfter.png",
+                    {"silkscreen": True, "designator": True},
+                    {"silkscreen": True, "designator": False},
                 )
                 self._add_cleanup_operation(
-                    box,
                     "Remove silkscreen",
                     "Remove component graphics and free text on front and back silk. Existing Kobee designator labels are preserved.",
                     "silkscreen",
-                    "RemoveSilkscreenBefore.png",
-                    "RemoveSilkscreenAfter.png",
+                    {"silkscreen": True, "designator": True},
+                    {"silkscreen": False, "designator": True},
                 )
             else:
+                box = self._card("Designator automation")
                 box.Add(FlowText(self, label="Create styled labels from footprint references at their existing anchors."), 0, wx.BOTTOM, 12)
                 grid = self._grid(box)
                 scope = self._add(grid, "DesignatorScopeChoice", "Apply to", self.choice(("Selected footprints", "Whole board"), "Selected footprints"))
@@ -2584,25 +2397,19 @@ class ToolPage(wx.Panel):
                 self._add(grid, "MultiLineText", "Preview reference", reference)
                 self.designator_status = FlowText(self)
                 box.Add(self.designator_status, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 10)
-                actions = wx.BoxSizer(wx.HORIZONTAL)
-                automatic = wx.StaticText(self._active_parent, label="KiCad selection updates automatically")
-                actions.Add(automatic, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
-                self.designator_apply_button = KobeeAction(self._active_parent, "Apply designators", self.dialog.apply_designators_from_page, primary=True)
-                self.designator_apply_button.Disable()
-                actions.Add(self.designator_apply_button, 0)
-                box.Add(actions, 0, wx.EXPAND)
+                box.Add(self._label("KiCad selection updates automatically."), 0)
 
                 content = self._card("Content")
-                content.Add(wx.StaticText(self._active_parent, label="Layout"), 0, wx.BOTTOM, 4)
+                content.Add(self._label("Layout"), 0, wx.BOTTOM, 5)
                 layout = self.segmented(("Label", "Label + symbol"), "Label")
-                content.Add(layout, 0, wx.EXPAND | wx.BOTTOM, 9)
+                content.Add(layout, 0, wx.EXPAND | wx.BOTTOM, 13)
                 self.controls["ContentModeChoice"] = layout; self._bind(layout)
-                symbol_label = wx.StaticText(self._active_parent, label="Symbol")
+                symbol_label = self._label("Symbol")
                 symbol = PickerButton(
                     self._active_parent, "Choose a symbol", "No icon", kind="symbol",
                     callback=self._choose_icon, symbol_catalog=self.dialog.symbol_catalog,
                 )
-                content.Add(symbol_label, 0, wx.BOTTOM, 4); content.Add(symbol, 0, wx.EXPAND | wx.BOTTOM, 9)
+                content.Add(symbol_label, 0, wx.BOTTOM, 5); content.Add(symbol, 0, wx.EXPAND | wx.BOTTOM, 13)
                 self.controls["IconChoice"] = symbol
                 self._content_widgets["symbol"] = (symbol_label, symbol)
                 grid = self._grid(content)
@@ -2640,8 +2447,8 @@ class ToolPage(wx.Panel):
             )
             if barcode:
                 payload.SetMaxLength(48)
-            code.Add(wx.StaticText(self._active_parent, label="Payload"), 0, wx.TOP | wx.BOTTOM, 7)
-            code.Add(payload, 0, wx.EXPAND | wx.BOTTOM, 9)
+            code.Add(self._label("Payload"), 0, wx.BOTTOM, 5)
+            code.Add(payload, 0, wx.EXPAND | wx.BOTTOM, 13)
             self.controls["MultiLineText"] = payload
             self._bind(payload)
             grid = self._grid(code)
@@ -2649,16 +2456,16 @@ class ToolPage(wx.Panel):
             if barcode:
                 self._add(grid, "MachineCodeBarHeightCtrl", "Bar height (mm)", self.spin(CODE128_MIN_HEIGHT_MM, 100, CODE128_DEFAULT_HEIGHT_MM, 0.5, 1))
             else:
-                self._add(grid, "MachineCodePresentationChoice", "Presentation", self.choice(QR_PRESENTATION_LABELS, "Rounded frame + footer"))
                 self._add(grid, "MachineCodeFramePaddingCtrl", "Extra frame gap (mm)", self.spin(0, 10, 0.2, 0.05))
             presentation = self._card("Presentation")
             grid = self._grid(presentation)
             if not barcode:
+                self._add(grid, "MachineCodePresentationChoice", "Style", self.choice(QR_PRESENTATION_LABELS, "Rounded frame + footer"), wide=True)
                 caption = self.text("SCAN ME")
                 caption.SetMaxLength(32)
-                self._add(grid, "MachineCodeCaptionCtrl", "Footer text", caption)
+                self._add(grid, "MachineCodeCaptionCtrl", "Footer text", caption, wide=False)
                 self._add(grid, "MachineCodeCaptionHeightCtrl", "Footer height (mm)", self.spin(0.8, 10, 1.2, 0.1, 1))
-            self._add(grid, "MachineCodeShowContentCheckbox", "Readable text", self.checkbox("Show text below code", False))
+            self._add(grid, "MachineCodeShowContentCheckbox", "", self.checkbox("Show text below code", False), wide=True)
             readable_text = self.text("kobee.com.au" if not barcode else "KOBEE-001")
             readable_text.SetMaxLength(96)
             self._add(grid, "MachineCodeContentCtrl", "Text below code", readable_text)
@@ -3420,6 +3227,7 @@ class StudioEditorDialog(AsyncDialog):
         effective_unit = self.preferences.measurement_unit
         self.measurement_unit = effective_unit
         set_appearance_preference(self.preferences.appearance)
+        match_native_appearance(wx)
         self.project_path = _active_project_path(editor_session)
         self.project_data_catalog_store = ProjectDataCatalogStore(self.data_root)
         try:
@@ -3622,116 +3430,91 @@ class StudioEditorDialog(AsyncDialog):
         self.SetBackgroundColour(palette["window"])
         root = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(root)
-        header = BrandedHeader(self)
+        header = BrandedHeader(self, " ".join(str(part) for part in (__version__, build_label) if part))
+        self.header = header
         header_sizer = wx.BoxSizer(wx.HORIZONTAL)
         header.SetSizer(header_sizer)
-        header_sizer.AddSpacer(14)
-        icon_path = (
-            Path(__file__).resolve().parents[1]
-            / "resources"
-            / "kobee-studio-app-icon.png"
-        )
-        if icon_path.is_file():
-            image = wx.Image(str(icon_path)).Scale(30, 30, wx.IMAGE_QUALITY_HIGH)
-            header_sizer.Add(wx.StaticBitmap(header, bitmap=wx.Bitmap(image)), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 9)
-        name = wx.StaticText(header, label="Kobee Studio")
-        name.SetFont(name.GetFont().Bold())
-        name.SetForegroundColour(palette["text"])
-        header_sizer.Add(name, 0, wx.ALIGN_CENTER_VERTICAL)
-        ui_badge = wx.StaticText(header, label=__version__)
-        ui_badge.SetForegroundColour(palette["muted"])
-        header_sizer.Add(ui_badge, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
-        if build_label:
-            build = wx.StaticText(header, label=str(build_label))
-            build.SetForegroundColour(palette["muted"])
-            header_sizer.Add(build, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
-        header_sizer.AddStretchSpacer(1)
-        settings_button = KobeeAction(
-            header,
-            "Settings",
-            self._open_settings,
-        )
-        header_sizer.Add(settings_button, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
-        help_button = KobeeAction(
-            header,
-            "Need help?",
-            lambda: wx.LaunchDefaultBrowser(KOBEE_STUDIO_DOCS_URL),
-        )
-        header_sizer.Add(help_button, 0, wx.ALIGN_CENTER_VERTICAL)
-        header_sizer.AddSpacer(14)
-        root.Add(header, 0, wx.EXPAND)
-
-        self.family_bar = wx.Panel(self)
-        self.family_bar.SetBackgroundColour(palette["title"])
-        family_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        self.family_bar.SetSizer(family_sizer)
-        family_sizer.AddSpacer(14)
+        self.brand_space = header_sizer.Add((header.brand_width(), 0))
         self.family_buttons = {}
         for family, label in (("labels", "Labels"), ("graphics", "Graphics"), ("codes", "Codes"), ("board_tools", "Board Tools"), ("project_data", "Project Data")):
-            button = KobeeTab(
-                self.family_bar,
-                label,
-                lambda value=family: self._select_family(value),
-                kind="family",
-                icon=family,
-            )
-            family_sizer.Add(button, 0, wx.RIGHT, 6)
+            button = KobeeTab(header, label, lambda value=family: self._select_family(value), kind="family")
+            header_sizer.Add(button, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
             self.family_buttons[family] = button
-        family_sizer.AddStretchSpacer(1)
-        root.Add(self.family_bar, 0, wx.EXPAND)
+        header_sizer.AddStretchSpacer(1)
+        for label, handler in (
+            ("Settings", self._open_settings),
+            ("Need help?", lambda: wx.LaunchDefaultBrowser(KOBEE_STUDIO_DOCS_URL)),
+        ):
+            header_sizer.Add(KobeeAction(header, label, handler, plain=True), 0, wx.ALIGN_CENTER_VERTICAL)
+        header_sizer.AddSpacer(6)
+        root.Add(header, 0, wx.EXPAND)
 
-        self.tool_bar = wx.Panel(self)
-        self.tool_bar.SetBackgroundColour(palette["subnav"])
-        self.tool_sizer = wx.WrapSizer(wx.HORIZONTAL, flags=0)
-        self.tool_bar.SetSizer(self.tool_sizer)
-        self.tool_sizer.AddSpacer(14)
+        self.tool_bar = SurfacePanel(self, grid="grid", bottom=True)
+        tool_root = wx.BoxSizer(wx.HORIZONTAL)
+        self.tool_bar.SetSizer(tool_root)
+        self.tool_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.tool_buttons = {}
         for family, label, mode in TOOL_DEFINITIONS:
-            button = KobeeTab(
-                self.tool_bar,
-                label,
-                lambda value=label: self._select_tool(value),
-                kind="sub",
-            )
-            self.tool_sizer.Add(button, 0, wx.RIGHT, 5)
+            button = KobeeTab(self.tool_bar, label, lambda value=label: self._select_tool(value), kind="sub")
+            self.tool_sizer.Add(button, 0)
             self.tool_buttons[label] = button
-        root.Add(self.tool_bar, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 6)
+        tool_root.Add(self.tool_sizer, 0, wx.LEFT | wx.BOTTOM, 0)
+        tool_root.InsertSpacer(0, 7)
+        tool_root.AddStretchSpacer(1)
+        self.tool_bar.SetMinSize(wx.Size(-1, 48))
+        root.Add(self.tool_bar, 0, wx.EXPAND)
 
-        # Profiles are a concise, tool-level workflow control. Keeping the
-        # row separate from target layers avoids treating them as navigation.
-        self.profile_bar = wx.Panel(self)
-        self.profile_bar.SetBackgroundColour(palette["subnav"])
+        # Profiles are a concise, tool-level workflow control, so they sit
+        # beside the tools instead of with the target layers.
+        self.profile_bar = SurfacePanel(self.tool_bar, grid="grid")
         profile_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.profile_bar.SetSizer(profile_sizer)
-        profile_sizer.AddStretchSpacer(1)
-        self.profile_status = wx.StaticText(self.profile_bar, label="Profile: None")
-        self.profile_status.SetFont(self.profile_status.GetFont().Bold())
-        self.profile_status.SetForegroundColour(palette["text"])
-        profile_sizer.Add(self.profile_status, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
-        profile_sizer.Add(
-            KobeeAction(self.profile_bar, "Load…", self._recall_profile_for_active_tool),
-            0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6,
-        )
-        profile_sizer.Add(
-            KobeeAction(self.profile_bar, "Save…", self._save_profile_for_active_tool),
-            0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6,
-        )
-        profile_sizer.Add(
-            KobeeAction(self.profile_bar, "?", self._show_profile_help),
-            0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14,
-        )
-        root.Add(self.profile_bar, 0, wx.EXPAND | wx.BOTTOM, 4)
+        self.profile_status = styled_text(self.profile_bar, "Profile: None", "muted")
+        profile_sizer.Add(self.profile_status, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        for label, handler in (
+            ("Load…", self._recall_profile_for_active_tool),
+            ("Save…", self._save_profile_for_active_tool),
+            ("?", self._show_profile_help),
+        ):
+            profile_sizer.Add(KobeeAction(self.profile_bar, label, handler, plain=True), 0, wx.ALIGN_CENTER_VERTICAL)
+        tool_root.Add(self.profile_bar, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+
+        workspace = wx.BoxSizer(wx.HORIZONTAL)
+        self.workspace = workspace
+        self.pages = wx.Simplebook(self)
+        self.pages.SetBackgroundColour(palette["panel"])
+        self.page_by_tool = {}
+        self.page_index_by_tool = {}
+        for family, label, mode in TOOL_DEFINITIONS:
+            page = ProjectDataPage(self.pages, self) if family == "project_data" else ToolPage(self.pages, self, family, label, mode)
+            self.pages.AddPage(page, label)
+            self.page_by_tool[label] = page
+            self.page_index_by_tool[label] = self.pages.GetPageCount() - 1
+        # The settings keep one width and the preview takes the rest. Pages
+        # without a preview fill the window; see _show_active_page.
+        self.pages.SetMinSize(wx.Size(380, 300))
+        workspace.Add(self.pages, 1, wx.EXPAND)
+        self.page_line = wx.Panel(self, size=wx.Size(1, -1))
+        self.page_line.SetMinSize(wx.Size(1, -1))
+        self.page_line.SetBackgroundColour(palette["line"])
+        workspace.Add(self.page_line, 0, wx.EXPAND)
+
+        preview_panel = wx.Panel(self, style=wx.BORDER_NONE)
+        self.preview_panel = preview_panel
+        preview_panel.SetBackgroundColour(palette["panel"])
+        preview_root = wx.BoxSizer(wx.VERTICAL)
+        preview_panel.SetSizer(preview_root)
 
         # Placement is a first-class decision, not a preview setting.  Keep
         # every selected PCB layer visible and independently controllable.
-        self.placement_bar = wx.Panel(self)
-        self.placement_bar.SetBackgroundColour(palette["subnav"])
+        self.placement_bar = wx.Panel(preview_panel)
+        self.placement_bar.SetBackgroundColour(palette["panel"])
+        placement_root = wx.BoxSizer(wx.VERTICAL)
+        self.placement_bar.SetSizer(placement_root)
         placement_sizer = wx.WrapSizer(wx.HORIZONTAL, flags=0)
-        self.placement_bar.SetSizer(placement_sizer)
-        placement_sizer.AddSpacer(14)
-        placement_label = wx.StaticText(self.placement_bar, label="Place artwork on")
-        placement_label.SetForegroundColour(palette["muted"])
-        placement_sizer.Add(placement_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+        placement_root.Add(placement_sizer, 1, wx.EXPAND | wx.ALL, 11)
+        placement_sizer.Add(
+            styled_text(self.placement_bar, "Place on", "muted"), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 9)
         self.layer_toggles = {}
         for layer in LAYER_ORDER:
             toggle = ThemedCheckBox(
@@ -3741,105 +3524,141 @@ class StudioEditorDialog(AsyncDialog):
             )
             toggle.SetToolTip(LAYER_LABELS[layer])
             toggle.Bind(wx.EVT_CHECKBOX, self._on_target_layers_changed)
-            placement_sizer.Add(toggle, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+            placement_sizer.Add(toggle, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 9)
             self.layer_toggles[layer] = toggle
-        root.Add(self.placement_bar, 0, wx.EXPAND | wx.BOTTOM, 6)
+        preview_root.Add(self.placement_bar, 0, wx.EXPAND)
 
-        workspace = wx.BoxSizer(wx.HORIZONTAL)
-        self.pages = wx.Simplebook(self)
-        self.pages.SetBackgroundColour(palette["controls"])
-        self.page_by_tool = {}
-        self.page_index_by_tool = {}
-        for family, label, mode in TOOL_DEFINITIONS:
-            page = ProjectDataPage(self.pages, self) if family == "project_data" else ToolPage(self.pages, self, family, label, mode)
-            self.pages.AddPage(page, label)
-            self.page_by_tool[label] = page
-            self.page_index_by_tool[label] = self.pages.GetPageCount() - 1
-        # These minima fit together at the dialog's compact 760 px width. The
-        # old 500 + 390 px pair forced sizers past the viewport on smaller
-        # displays and during window resizing.
-        self.pages.SetMinSize(wx.Size(450, 360))
-        workspace.Add(self.pages, 1, wx.EXPAND | wx.RIGHT, 10)
+        self.preview = PreviewCanvas(preview_panel)
+        self.preview.SetMinSize(wx.Size(220, 160))
+        preview_root.Add(self.preview, 1, wx.EXPAND)
 
-        preview_panel = wx.Panel(self, style=wx.BORDER_NONE)
-        self.preview_panel = preview_panel
-        # Keep the surrounding column invisible; PreviewCanvas owns the one
-        # rounded surface the user interacts with.
-        preview_panel.SetBackgroundColour(palette["controls"])
-        preview_root = wx.BoxSizer(wx.VERTICAL)
-        preview_panel.SetSizer(preview_root)
-        toolbar = wx.BoxSizer(wx.VERTICAL)
-        preview_heading = wx.BoxSizer(wx.HORIZONTAL)
-        preview_title = wx.StaticText(preview_panel, label="Live preview")
-        preview_title.SetFont(preview_title.GetFont().Bold())
-        preview_title.SetForegroundColour(palette["text"])
-        preview_heading.Add(preview_title, 0, wx.ALIGN_CENTER_VERTICAL)
-        toolbar.Add(preview_heading, 0, wx.EXPAND | wx.BOTTOM, 6)
-        preview_controls = wx.BoxSizer(wx.VERTICAL)
-        preview_layer_row = wx.BoxSizer(wx.HORIZONTAL)
-        preview_layer_row.Add(wx.StaticText(preview_panel, label="Preview layer"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.layer_choice = ThemedChoice(preview_panel, choices=tuple(PREVIEW_LAYER_LABELS[layer] for layer in self._output_layers))
-        self.layer_choice.SetMinSize(wx.Size(140, 30))
+        # The controls continue the board below the drawing area, where they
+        # can never cover the artwork.
+        self.preview_bar = SurfacePanel(preview_panel, "board", grid="board_grid")
+        bar_root = wx.BoxSizer(wx.VERTICAL)
+        self.preview_bar.SetSizer(bar_root)
+        self.preview_error = styled_text(self.preview_bar, "", "board_error")
+        bar_root.Add(self.preview_error, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 16)
+        self.preview_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.preview_status = styled_text(self.preview_bar, "Front side · Front Silkscreen", "on_board", 0.93)
+        self.preview_row.Add(self.preview_status, 1, wx.ALIGN_CENTER_VERTICAL)
+        preview_controls = wx.BoxSizer(wx.HORIZONTAL)
+        preview_controls.Add(
+            styled_text(self.preview_bar, "Preview layer", "on_board", 0.93), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        self.layer_choice = ThemedChoice(
+            self.preview_bar, choices=tuple(PREVIEW_LAYER_LABELS[layer] for layer in self._output_layers), on_board=True)
+        self.layer_choice.SetMinSize(wx.Size(130, 34))
         self.layer_choice.SetStringSelection(PREVIEW_LAYER_LABELS[FRONT_SILKSCREEN])
         self.layer_choice.Bind(wx.EVT_CHOICE, self.on_control_changed)
-        preview_layer_row.Add(self.layer_choice, 1, wx.ALIGN_CENTER_VERTICAL)
-        preview_controls.Add(preview_layer_row, 0, wx.EXPAND | wx.BOTTOM, 6)
-        preview_zoom_row = wx.BoxSizer(wx.HORIZONTAL)
-        preview_zoom_row.AddStretchSpacer(1)
+        preview_controls.Add(self.layer_choice, 0, wx.RIGHT, 8)
         for label, handler in (
             ("Fit", lambda: self.preview.fit()),
             ("−", lambda: self.preview.zoom(1 / 1.2)),
             ("+", lambda: self.preview.zoom(1.2)),
         ):
-            button = KobeeAction(preview_panel, label, handler)
-            preview_zoom_row.Add(button, 0, wx.RIGHT, 4)
-        preview_controls.Add(preview_zoom_row, 0, wx.EXPAND)
-        toolbar.Add(preview_controls, 0, wx.EXPAND)
-        preview_root.Add(toolbar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10)
-        self.preview = PreviewCanvas(preview_panel)
-        self.preview.SetMinSize(wx.Size(220, 300))
-        preview_root.Add(self.preview, 1, wx.EXPAND | wx.TOP, 8)
-        self.preview_status = wx.StaticText(preview_panel, label="Front side · Front Silkscreen")
-        preview_root.Add(self.preview_status, 0, wx.TOP, 7)
-        self.preview_error = wx.StaticText(preview_panel, label="")
-        self.preview_error.SetForegroundColour(wx.Colour(190, 55, 45))
-        self.preview_error.SetMinSize(wx.Size(-1, 34))
-        preview_root.Add(self.preview_error, 0, wx.EXPAND | wx.TOP, 4)
+            preview_controls.Add(KobeeAction(self.preview_bar, label, handler, on_board=True), 0, wx.LEFT, 8)
+        self.preview_row.Add(preview_controls, 0, wx.ALIGN_CENTER_VERTICAL)
+        bar_root.Add(self.preview_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 16)
+        bar_root.AddSpacer(16)
+        self.preview_error.Hide()
+        self.preview_bar.Bind(wx.EVT_SIZE, self._on_preview_bar_size)
+        preview_root.Add(self.preview_bar, 0, wx.EXPAND)
         preview_panel.SetMinSize(wx.Size(250, -1))
         workspace.Add(preview_panel, 1, wx.EXPAND)
         root.Add(workspace, 1, wx.EXPAND)
 
-        root.Add(wx.StaticLine(self), 0, wx.EXPAND)
+        self.footer = SurfacePanel(self, grid="grid", top=True)
         footer = wx.BoxSizer(wx.HORIZONTAL)
-        self.footer_shortcut = wx.StaticText(self, label="Ctrl/Shift + Enter places artwork")
+        self.footer.SetSizer(footer)
+        self.footer_shortcut = wx.StaticText(
+            self.footer, label="Ctrl/Shift + Enter places artwork", style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE)
+        self.footer_shortcut.SetFont(ui_font(wx, 0.93))
         self.footer_shortcut.SetForegroundColour(palette["muted"])
-        footer.Add(self.footer_shortcut, 1, wx.ALIGN_CENTER_VERTICAL)
-        cancel = KobeeAction(self, "Cancel", self._cancel)
+        self.footer_shortcut.keep_colour = True
+        footer.Add(self.footer_shortcut, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 20)
+        footer.Add(KobeeAction(self.footer, "Cancel", self._cancel, plain=True, height=40), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+        project_page = self.page_by_tool["Project Data"]
+        self.project_actions = tuple(
+            KobeeAction(self.footer, label, handler, primary=label == "Sync to KiCad", height=40)
+            for label, handler in (
+                ("Save project details", project_page._save),
+                ("Create checkpoint & sync", lambda: self.sync_project_data(True)),
+                ("Sync to KiCad", lambda: self.sync_project_data(False)),
+            )
+        )
         self.place_button = KobeeAction(
-            self,
+            self.footer,
             "Update artwork" if self.updateFootprint is not None else "Place artwork",
             lambda: self.OnOkClick(None),
             primary=True,
+            height=40,
         )
         self.designator_footer_button = KobeeAction(
-            self,
+            self.footer,
             "Apply designators",
             self.apply_designators_from_page,
             primary=True,
+            height=40,
         )
+        for button in self.project_actions:
+            button.Hide()
         self.designator_footer_button.Disable()
         self.designator_footer_button.Hide()
-        footer.Add(cancel, 0, wx.RIGHT, 7)
-        footer.Add(self.place_button, 0)
-        footer.Add(self.designator_footer_button, 0)
-        root.Add(footer, 0, wx.EXPAND | wx.ALL, 12)
+        for button in (*self.project_actions, self.place_button, self.designator_footer_button):
+            footer.Add(button, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+        footer.AddSpacer(16)
+        self.footer.SetMinSize(wx.Size(-1, 62))
+        root.Add(self.footer, 0, wx.EXPAND)
 
+        self.Bind(wx.EVT_SIZE, self._on_window_size)
         self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
         display = wx.GetClientDisplayRect()
         minimum_width = min(760, max(560, display.width - 40))
         minimum_height = min(600, max(480, display.height - 40))
         self.SetMinSize(wx.Size(minimum_width, minimum_height))
         self.SetSize(wx.Size(min(1220, display.width - 50), min(780, display.height - 50)))
+
+    def _on_window_size(self, event):
+        self._fit_chrome()
+        event.Skip()
+
+    def _fit_chrome(self):
+        """Give up the least useful header details first in a narrow window."""
+        width = self.GetClientSize().width
+        self.header.compact = width < 960
+        self.brand_space.AssignSpacer(self.header.brand_width(), 0)
+        self.header.Layout()
+        for button in self.tool_buttons.values():
+            button.set_gap(KobeeTab.GAPS["sub"] if width >= 900 else 8)
+        self.profile_status.Show(width >= 900)
+        self.tool_bar.Layout()
+
+    def _on_preview_bar_size(self, event):
+        orientation = wx.HORIZONTAL if self.preview_bar.GetClientSize().width >= 640 else wx.VERTICAL
+        if self.preview_row.GetOrientation() != orientation:
+            self.preview_row.SetOrientation(orientation)
+            status = self.preview_row.GetItem(0)
+            status.SetProportion(1 if orientation == wx.HORIZONTAL else 0)
+            status.SetFlag(wx.ALIGN_CENTER_VERTICAL if orientation == wx.HORIZONTAL else wx.BOTTOM)
+            status.SetBorder(8)
+            self.layer_choice.SetMinSize(wx.Size(130 if orientation == wx.HORIZONTAL else 104, 34))
+            wx.CallAfter(self._layout_preview)
+        event.Skip()
+
+    def _layout_preview(self):
+        if self and not self.IsBeingDeleted():
+            self.preview_panel.Layout()
+
+    def update_project_actions(self, status=""):
+        """Offer the Project Data actions while its page has a usable record."""
+        if not hasattr(self, "project_actions"):
+            return
+        active = self._family == "project_data"
+        for button in self.project_actions:
+            button.Show(active and self.page_by_tool["Project Data"].usable)
+        if active:
+            self.footer_shortcut.SetLabel(status or self.page_by_tool["Project Data"].status)
+        self.footer.Layout()
 
     def _profile_module(self):
         if self._family == "project_data":
@@ -4088,8 +3907,6 @@ class StudioEditorDialog(AsyncDialog):
             return
         module = self._profile_module()
         if module is None:
-            self.profile_status.SetLabel("Project Data has no artwork profile")
-            self.profile_bar.Layout()
             return
         profile_id = self._recalled_profile_ids.get(module)
         name = "None"
@@ -4098,8 +3915,10 @@ class StudioEditorDialog(AsyncDialog):
                 name = self.profile_store.load(module, profile_id).name
             except (LookupError, OSError, TypeError, ValueError):
                 self._recalled_profile_ids.pop(module, None)
+        if len(name) > 24:
+            name = name[:23].rstrip() + "…"
         self.profile_status.SetLabel("Profile: {}".format(name))
-        self.profile_bar.Layout()
+        self.tool_bar.Layout()
 
     def _apply_profile_settings(self, settings):
         self._loading = True
@@ -4232,9 +4051,6 @@ class StudioEditorDialog(AsyncDialog):
         return parts
 
     def _set_designator_apply_enabled(self, enabled):
-        page = self.page_by_tool.get("Designators")
-        if page is not None and hasattr(page, "designator_apply_button"):
-            page.designator_apply_button.Enable(bool(enabled))
         if hasattr(self, "designator_footer_button"):
             self.designator_footer_button.Enable(bool(enabled))
 
@@ -4335,7 +4151,7 @@ class StudioEditorDialog(AsyncDialog):
             )
             self._set_designator_apply_enabled(False)
             self.preview.set_artwork((), (), (), FRONT_SILKSCREEN)
-            self.preview_error.SetLabel("")
+            self._set_preview_message("")
             if show_message:
                 wx.MessageBox(page.designator_status.text, "Designators", wx.OK | wx.ICON_INFORMATION, self)
             return ()
@@ -4720,12 +4536,11 @@ class StudioEditorDialog(AsyncDialog):
         self.preview_panel.Show(self._tool_needs_preview(tool))
         self.place_button.Show(not board_tools and not project_data)
         self.designator_footer_button.Show(tool == "Designators")
-        self.footer_shortcut.Show(self._tool_needs_preview(tool))
-        self.footer_shortcut.SetLabel(
-            "Ctrl/Shift + Enter applies designators"
-            if tool == "Designators" else
-            "Ctrl/Shift + Enter places artwork"
-        )
+        self.footer_shortcut.SetLabel({
+            "Designators": "Ctrl/Shift + Enter applies designators",
+            "Cleanup": "Each cleanup is one step you can undo in KiCad",
+        }.get(tool, "Ctrl/Shift + Enter places artwork"))
+        self.update_project_actions()
         self.Layout()
         # Clear what a hidden preview leaves in the margin beside the page.
         self.Refresh()
@@ -4735,12 +4550,12 @@ class StudioEditorDialog(AsyncDialog):
         elif tool == "Variables":
             self.prepare_variables()
         elif project_data:
-            self.preview.set_artwork((), (), (), FRONT_SILKSCREEN); self.preview_error.SetLabel("")
+            self.preview.set_artwork((), (), (), FRONT_SILKSCREEN); self._set_preview_message("")
             project_page = self.page_by_tool["Project Data"]
             project_page.reload(self.project_data, self.project_data_catalog)
             wx.CallAfter(project_page.maybe_offer_adoption)
         elif board_tools:
-            self.preview.set_artwork((), (), (), FRONT_SILKSCREEN); self.preview_error.SetLabel("")
+            self.preview.set_artwork((), (), (), FRONT_SILKSCREEN); self._set_preview_message("")
         else:
             self.request_preview()
         self._sync_board_selection_timer()
@@ -4751,6 +4566,7 @@ class StudioEditorDialog(AsyncDialog):
             button.Show(family == self._family)
             button.set_active(label == self._tool)
         self.tool_bar.Layout()
+        self.tool_bar.Refresh(False)
 
     def _tool_needs_preview(self, tool=None):
         """Return whether the selected workflow benefits from artwork preview.
@@ -4776,7 +4592,10 @@ class StudioEditorDialog(AsyncDialog):
         self.pages.ChangeSelection(self.page_index_by_tool[self._tool])
         # Apply this here as well as in _select_tool so a routed initial page
         # cannot leave an irrelevant preview column visible.
-        self.preview_panel.Show(self._tool_needs_preview())
+        preview = self._tool_needs_preview()
+        self.preview_panel.Show(preview)
+        self.page_line.Show(preview)
+        self.workspace.GetItem(self.pages).SetProportion(0 if preview else 1)
         page._schedule_layout(scroll_to_top=True)
 
     def _route_settings(self, settings):
@@ -4988,6 +4807,8 @@ class StudioEditorDialog(AsyncDialog):
         if not self.accepts_background_results() or self._loading:
             return
         self._timer.Stop()
+        if isinstance(self.active_page, ToolPage):
+            self.active_page.refresh_summaries()
         if immediate:
             self._pending_preview = False
             self._regenerate_preview()
@@ -5355,7 +5176,9 @@ class StudioEditorDialog(AsyncDialog):
         self._set_preview_message(self.error)
 
     def _set_preview_message(self, message):
-        set_wrapped_label(self.preview_error, message, max(240, self.preview.GetClientSize().width))
+        set_wrapped_label(self.preview_error, message, max(240, self.preview.GetClientSize().width - 40))
+        self.preview_error.Show(bool(message))
+        self.preview_panel.Layout()
 
     def OnOkClick(self, event):
         if self._family == "project_data":

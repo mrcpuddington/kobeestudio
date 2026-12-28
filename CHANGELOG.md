@@ -2,6 +2,14 @@
 
 ## 1.6.0 (unreleased)
 
+- New look for the whole app in light and dark, matching the new Kobee design.
+  Each tool shows its main settings first, with the rest in sections that
+  summarise their current values. The preview sits on a neutral board.
+- Settings, Project Data, Board cleanup and every pop-up window use the same
+  design and fit small windows. Project Data actions are now in the footer.
+- Escape now closes Settings without saving.
+- On macOS, scrollbars, hint text and fields follow Kobee Studio's own light or
+  dark setting instead of the system's.
 - Updating artwork keeps its current board position, rotation and lock state if
   it was changed while Kobee Studio was open. If the original was deleted, Kobee
   Studio now says so and offers to place the design as new artwork.

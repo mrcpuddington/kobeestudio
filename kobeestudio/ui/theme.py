@@ -1,4 +1,4 @@
-"""KiCad-aligned light/dark appearance detection for standalone plugin UI."""
+"""Kobee Studio's design tokens and light/dark appearance detection."""
 
 from __future__ import annotations
 
@@ -8,6 +8,83 @@ from typing import Any, Mapping, Optional
 
 
 _appearance_preference = "system"
+
+# One source for every colour in the app. The values follow kobee.com.au:
+# neutral greys, square controls, and blue used only as an accent.
+_LIGHT = {
+    "window": (231, 231, 231),
+    "panel": (239, 239, 239),
+    "field": (248, 248, 248),
+    "hover": (255, 255, 255),
+    "line": (198, 201, 198),
+    "edge": (139, 144, 140),
+    "text": (38, 40, 39),
+    "muted": (82, 88, 84),
+    "disabled": (106, 112, 108),
+    "accent": (43, 80, 224),
+    "selected": (38, 40, 39),
+    "on_selected": (255, 255, 255),
+    "grid": (226, 226, 226),
+    "board": (89, 91, 90),
+    "board_grid": (95, 97, 96),
+    "board_edge": (172, 173, 173),
+    "mark": (185, 199, 255),
+    "error": (180, 45, 35),
+}
+_DARK = {
+    "window": (27, 29, 28),
+    "panel": (35, 37, 36),
+    "field": (44, 47, 45),
+    "hover": (54, 58, 55),
+    "line": (59, 63, 60),
+    "edge": (116, 122, 118),
+    "text": (238, 239, 238),
+    "muted": (171, 177, 172),
+    "disabled": (146, 152, 147),
+    "accent": (157, 177, 255),
+    "selected": (238, 239, 238),
+    "on_selected": (27, 29, 28),
+    "grid": (32, 34, 33),
+    "board": (18, 20, 19),
+    "board_grid": (26, 28, 27),
+    "board_edge": (136, 137, 137),
+    "mark": (157, 177, 255),
+    "error": (255, 150, 138),
+}
+_SHARED = {
+    "button": (49, 91, 250),
+    "button_hover": (32, 70, 218),
+    "on_button": (255, 255, 255),
+    "on_board": (255, 255, 255),
+    "board_error": (255, 196, 188),
+    "silk": (255, 255, 255),
+    "copper": (240, 160, 106),
+    "mask": (168, 213, 181),
+}
+
+
+def design_tokens(dark: bool) -> dict:
+    """Return the app's named colours as RGB tuples."""
+    return {**_SHARED, **(_DARK if dark else _LIGHT)}
+
+
+def design_colours(wx_module: Any) -> dict:
+    """Return the current appearance's colours as ``wx.Colour`` values."""
+    tokens = design_tokens(is_dark_mode(wx_module))
+    return {name: wx_module.Colour(*value) for name, value in tokens.items()}
+
+
+def ui_font(wx_module: Any, scale: float = 1.0, weight: str = "normal") -> Any:
+    """Return the interface font at ``scale`` times the platform's own size."""
+    # Controls use NORMAL_FONT; the "default GUI" font is smaller on macOS.
+    font = wx_module.Font(wx_module.NORMAL_FONT)
+    font.SetFractionalPointSize(font.GetFractionalPointSize() * scale)
+    font.SetWeight({
+        "normal": wx_module.FONTWEIGHT_NORMAL,
+        "medium": wx_module.FONTWEIGHT_MEDIUM,
+        "semibold": wx_module.FONTWEIGHT_SEMIBOLD,
+    }[weight])
+    return font
 
 
 def set_appearance_preference(value: str) -> None:
@@ -81,6 +158,85 @@ def is_dark_mode(
     return False
 
 
+def mono_font(wx_module: Any) -> Any:
+    """Fixed-width face for versions and variable names."""
+    info = wx_module.FontInfo(max(8, round(wx_module.NORMAL_FONT.GetPointSize() * 0.9)))
+    for face in ("Menlo", "Consolas", "DejaVu Sans Mono"):
+        if wx_module.FontEnumerator.IsValidFacename(face):
+            return wx_module.Font(info.FaceName(face))
+    return wx_module.Font(info.Family(wx_module.FONTFAMILY_TELETYPE))
+
+
+def _cocoa():
+    """Return ``send(target, selector, *arguments, kind=...)`` for macOS messages."""
+    import ctypes
+
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+    def send(target, selector, *arguments, kind=ctypes.c_void_p):
+        if isinstance(target, bytes):
+            target = objc.objc_getClass(target)
+        call = ctypes.CFUNCTYPE(
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, *(kind for _item in arguments)
+        )(ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value)
+        return call(target, objc.sel_registerName(selector), *arguments)
+
+    def responds(target, selector):
+        answer = send(target, b"respondsToSelector:", objc.sel_registerName(selector))
+        return bool((answer or 0) & 0xFF)
+
+    send.responds = responds
+    return send
+
+
+def match_native_appearance(wx_module: Any) -> None:
+    """Give macOS scrollbars, menus and hint text the chosen light or dark look.
+
+    Without this they follow the system setting, so a light Kobee Studio on a
+    dark Mac shows dark scrollbars and nearly invisible hints. wx 4.2 has no
+    call for it, so this asks Cocoa directly and changes only this process.
+    """
+    if sys.platform != "darwin" or wx_module.GetApp() is None:
+        return
+    try:
+        import ctypes
+
+        send = _cocoa()
+        appearance = None
+        if _appearance_preference != "system":
+            name = b"NSAppearanceNameDarkAqua" if _appearance_preference == "dark" else b"NSAppearanceNameAqua"
+            text = send(b"NSString", b"stringWithUTF8String:", name, kind=ctypes.c_char_p)
+            appearance = send(b"NSAppearance", b"appearanceNamed:", text)
+        send(send(b"NSApplication", b"sharedApplication"), b"setAppearance:", appearance)
+    except (AttributeError, OSError, TypeError, ValueError):
+        # Purely cosmetic: keep the system look if Cocoa cannot be reached.
+        return
+
+
+def clear_native_background(control: Any) -> None:
+    """Let the painted field show through a macOS text control.
+
+    macOS tints a dark text background, which leaves a lighter box inside the
+    field, so the control draws only its text.
+    """
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+
+        send = _cocoa()
+        views = [int(control.GetHandle())]
+        if send.responds(views[0], b"documentView"):
+            views.append(send(views[0], b"documentView"))
+        for view in views:
+            if view and send.responds(view, b"setDrawsBackground:"):
+                send(view, b"setDrawsBackground:", False, kind=ctypes.c_bool)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return
+
+
 def apply_native_theme(root: Any, wx_module: Any, palette: Mapping[str, Any]) -> None:
     """Apply readable colours to native controls in the standalone IPC app."""
     text_colour = palette["text"]
@@ -107,7 +263,9 @@ def apply_native_theme(root: Any, wx_module: Any, palette: Mapping[str, Any]) ->
 
     for child in root.GetChildren():
         try:
-            if isinstance(child, wx_module.StaticText):
+            if getattr(child, "keep_colour", False):
+                pass
+            elif isinstance(child, wx_module.StaticText):
                 child.SetForegroundColour(text_colour)
             elif static_box is not None and isinstance(child, static_box):
                 child.SetForegroundColour(text_colour)

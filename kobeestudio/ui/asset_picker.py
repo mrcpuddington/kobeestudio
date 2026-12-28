@@ -10,8 +10,8 @@ import wx
 from ..core.icon_catalog import BUILTIN_ICONS, LABEL_PRESETS, render_symbol
 from ..core.shape_geometry import polygon_bounds
 from ..core.svg_symbols import format_symbol_reference, parse_symbol_reference
-from .theme import apply_native_theme, is_dark_mode
-from .themed_controls import ThemedActionButton, ThemedChoice, ThemedTextField
+from .theme import apply_native_theme, design_colours, ui_font
+from .themed_controls import ThemedChoice, ThemedTextField, add_dialog_footer, styled_text
 
 
 @dataclass(frozen=True)
@@ -105,18 +105,9 @@ def filter_picker_items(
 
 
 def _picker_palette():
-    """Shared neutral palette for the in-editor Kobee libraries."""
-    dark = is_dark_mode(wx)
-    values = {
-        "window": (27, 26, 24) if dark else (239, 239, 237),
-        "surface": (39, 37, 34) if dark else (248, 248, 246),
-        "card": (47, 44, 40) if dark else (255, 255, 253),
-        "border": (76, 71, 63) if dark else (217, 216, 211),
-        "text": (245, 242, 236) if dark else (34, 33, 30),
-        "muted": (181, 175, 165) if dark else (113, 108, 100),
-        "accent": (235, 177, 20),
-    }
-    return {key: wx.Colour(*value) for key, value in values.items()}
+    """Design colours for the in-editor Kobee libraries."""
+    colours = design_colours(wx)
+    return {**colours, "surface": colours["panel"], "active": colours["field"]}
 
 
 class AssetPickerDialog(wx.Dialog):
@@ -141,20 +132,16 @@ class AssetPickerDialog(wx.Dialog):
         self._cards = {}
         self._category_headers = []
         palette = _picker_palette()
-        self.SetBackgroundColour(palette["window"])
+        self.SetBackgroundColour(palette["panel"])
 
         root = wx.BoxSizer(wx.VERTICAL)
         header = wx.BoxSizer(wx.VERTICAL)
-        heading = wx.StaticText(self, label=title)
-        heading_font = heading.GetFont().Bold()
-        heading_font.SetPointSize(heading_font.GetPointSize() + 3)
-        heading.SetFont(heading_font)
-        heading.SetForegroundColour(palette["text"])
-        header.Add(heading)
-        helper = wx.StaticText(self, label="Search the Kobee library, then choose an item to keep editing in place.")
-        helper.SetForegroundColour(palette["muted"])
-        header.Add(helper, 0, wx.TOP, 3)
-        root.Add(header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 16)
+        header.Add(styled_text(self, title, scale=1.6, weight="medium"))
+        header.Add(
+            styled_text(self, "Search the Kobee library, then choose an item to keep editing in place.", "muted"),
+            0, wx.TOP, 4,
+        )
+        root.Add(header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 20)
 
         filters = wx.BoxSizer(wx.HORIZONTAL)
         self.m_SearchCtrl = ThemedTextField(self)
@@ -164,19 +151,21 @@ class AssetPickerDialog(wx.Dialog):
         self.m_CategoryChoice.SetSelection(0)
         filters.Add(self.m_SearchCtrl, 1, wx.RIGHT, 8)
         filters.Add(self.m_CategoryChoice, 0)
-        root.Add(filters, 0, wx.EXPAND | wx.ALL, 12)
+        root.AddSpacer(14)
+        root.Add(filters, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+        root.AddSpacer(10)
 
         facets = wx.BoxSizer(wx.HORIZONTAL)
-        facets.Add(wx.StaticText(self, label="Source"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        facets.Add(styled_text(self, "Source", "muted", 0.93), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         sources = ("All sources",) + tuple(
             source for source in ("Bundled", "My library", "This project")
             if any(item.source == source for item in self._all_items)
         )
         self.m_SourceChoice = ThemedChoice(self, choices=sources)
         self.m_SourceChoice.SetSelection(0)
-        self.m_SourceChoice.SetMinSize(wx.Size(142, 30))
+        self.m_SourceChoice.SetMinSize(wx.Size(142, 34))
         facets.Add(self.m_SourceChoice, 0, wx.RIGHT, 16)
-        facets.Add(wx.StaticText(self, label="Variant"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        facets.Add(styled_text(self, "Variant", "muted", 0.93), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         variant_values = tuple(sorted({item.variant for item in self._all_items if item.variant}))
         variants = variant_values if self._one_variant_per_family else ("All variants",) + variant_values
         self.m_VariantChoice = ThemedChoice(self, choices=variants)
@@ -189,12 +178,13 @@ class AssetPickerDialog(wx.Dialog):
                 self.m_VariantChoice.SetSelection(0)
         else:
             self.m_VariantChoice.SetSelection(0)
-        self.m_VariantChoice.SetMinSize(wx.Size(142, 30))
+        self.m_VariantChoice.SetMinSize(wx.Size(142, 34))
         facets.Add(self.m_VariantChoice, 0)
-        root.Add(facets, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        root.Add(facets, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+        root.AddSpacer(12)
 
         self.m_AssetScroller = wx.ScrolledWindow(self, style=wx.VSCROLL | wx.BORDER_NONE)
-        self.m_AssetScroller.SetBackgroundColour(palette["window"])
+        self.m_AssetScroller.SetBackgroundColour(palette["panel"])
         self.m_AssetScroller.SetScrollRate(0, 14)
         if hasattr(self.m_AssetScroller, "ShowScrollbars"):
             never = getattr(wx, "SHOW_SB_NEVER", 0)
@@ -206,19 +196,16 @@ class AssetPickerDialog(wx.Dialog):
         # the card coordinates explicitly, keeping every 214 × 92 thumbnail
         # in a stable cell.
         self.m_AssetContent = wx.Panel(self.m_AssetScroller)
-        self.m_AssetContent.SetBackgroundColour(palette["window"])
+        self.m_AssetContent.SetBackgroundColour(palette["panel"])
         self._grid_columns = 3
         self.m_AssetScroller.Bind(wx.EVT_SIZE, self._on_scroller_size)
-        root.Add(self.m_AssetScroller, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+        root.Add(self.m_AssetScroller, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 16)
 
-        buttons = wx.BoxSizer(wx.HORIZONTAL)
-        self.m_ResultHint = wx.StaticText(self, label="")
-        self.m_ResultHint.SetForegroundColour(palette["muted"])
-        buttons.Add(self.m_ResultHint, 0, wx.ALIGN_CENTER_VERTICAL)
-        buttons.AddStretchSpacer(1)
-        buttons.Add(ThemedActionButton(self, "Cancel", lambda: self.EndModal(wx.ID_CANCEL)), 0, wx.RIGHT, 8)
-        buttons.Add(ThemedActionButton(self, "Use selection", lambda: self.EndModal(wx.ID_OK), primary=True), 0)
-        root.Add(buttons, 0, wx.EXPAND | wx.ALL, 12)
+        def result_hint(footer):
+            self.m_ResultHint = styled_text(footer, "", "muted", 0.93)
+            return self.m_ResultHint
+
+        add_dialog_footer(self, root, "Use selection", status=result_hint)
         self.SetSizer(root)
         self.SetMinSize(wx.Size(560, 380))
 
@@ -318,10 +305,8 @@ class AssetPickerDialog(wx.Dialog):
         for item in visible_items:
             by_category.setdefault(item.category, []).append(item)
         y = 4
-        palette = _picker_palette()
         for category in sorted(by_category, key=str.casefold):
-            heading = wx.StaticText(self.m_AssetContent, label=category.upper())
-            heading.SetForegroundColour(palette["muted"])
+            heading = styled_text(self.m_AssetContent, category, "muted", 0.93)
             heading.SetPosition(wx.Point(left, y))
             heading.SetSize(wx.Size(grid_width, 20))
             self._category_headers.append(heading)
@@ -346,29 +331,28 @@ class AssetPickerDialog(wx.Dialog):
         width, height = self.THUMBNAIL_SIZE
         bitmap = wx.Bitmap(width, height)
         dc = wx.MemoryDC(bitmap)
-        dc.SetBackground(wx.Brush(palette["window"]))
-        dc.Clear()
-        dc.SetPen(wx.Pen(palette["accent"] if selected else palette["border"], width=2 if selected else 1))
-        dc.SetBrush(wx.Brush(palette["card"] if selected else palette["surface"]))
-        dc.DrawRoundedRectangle(3, 3, width - 6, height - 6, 10)
+        text = palette["on_selected"] if selected else palette["text"]
+        dc.SetPen(wx.Pen(palette["selected"] if selected else palette["edge"]))
+        dc.SetBrush(wx.Brush(palette["selected"] if selected else palette["field"]))
+        dc.DrawRectangle(0, 0, width, height)
         if item.icon_id:
             # White artwork is correct against the dark picker, but disappears
             # entirely on the light surface. Draw symbols in the same
             # foreground colour as their title instead.
-            self._draw_icon(dc, item.icon_id, (12, 12, 34, 34), palette["text"], self._symbol_catalog)
+            self._draw_icon(dc, item.icon_id, (12, 15, 34, 34), text, self._symbol_catalog)
             self._draw_fitted_text(
                 dc,
                 item.title,
-                (55, 10, width - 66, 40),
-                palette["text"],
+                (55, 12, width - 66, 40),
+                text,
                 align="left",
             )
         else:
             self._draw_fitted_text(
                 dc,
                 item.title,
-                (14, 10, width - 28, 40),
-                palette["text"],
+                (14, 12, width - 28, 40),
+                text,
                 align="left",
             )
         dc.SelectObject(wx.NullBitmap)
@@ -377,19 +361,13 @@ class AssetPickerDialog(wx.Dialog):
     @staticmethod
     def _draw_fitted_text(dc, text, bounds, colour, align="center", bold=True):
         x, y, width, height = bounds
-        point_size = 11
-        while point_size > 7:
-            font = wx.Font(
-                point_size,
-                wx.FONTFAMILY_SWISS,
-                wx.FONTSTYLE_NORMAL,
-                wx.FONTWEIGHT_BOLD if bold else wx.FONTWEIGHT_NORMAL,
-            )
-            dc.SetFont(font)
+        scale = 1.0
+        while True:
+            dc.SetFont(ui_font(wx, scale, "medium" if bold else "normal"))
             text_width, text_height = dc.GetTextExtent(text)
-            if text_width <= width and text_height <= height:
+            if scale <= 0.7 or (text_width <= width and text_height <= height):
                 break
-            point_size -= 1
+            scale -= 0.08
         dc.SetTextForeground(colour)
         if align == "left":
             text_x = x
