@@ -1,14 +1,18 @@
+import ctypes
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from kobeestudio.integration.platform_branding import (
     APP_NAME,
     APP_USER_MODEL_ID,
     APP_VENDOR,
     activate_application,
+    allow_foreground,
     configure_application_branding,
     configure_process_identity,
     configure_window_branding,
+    raise_window,
 )
 
 
@@ -152,6 +156,18 @@ class PlatformBrandingTests(unittest.TestCase):
             [icon.bitmap.sizes[-1][0] for icon in window.icons.icons],
         )
 
+    def test_windows_brings_an_open_window_in_front_of_kicad(self):
+        user32 = Mock()
+        user32.SetForegroundWindow.return_value = 0
+        with patch("sys.platform", "win32"), patch("ctypes.windll", Mock(user32=user32), create=True):
+            self.assertTrue(allow_foreground(4321))
+            # Even when Windows refuses the focus, the window is raised first.
+            self.assertFalse(raise_window(99))
+        self.assertEqual(4321, user32.AllowSetForegroundWindow.call_args[0][0].value)
+        minus = [ctypes.c_void_p(value).value for value in (-1, -2)]
+        self.assertEqual(minus, [call[0][1].value for call in user32.SetWindowPos.call_args_list])
+        with patch("sys.platform", "darwin"):
+            self.assertFalse(allow_foreground(1) or raise_window(1))
 
 if __name__ == "__main__":
     unittest.main()

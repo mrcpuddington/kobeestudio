@@ -135,6 +135,7 @@ from kobeestudio.integration.ipc_artwork import ArtworkMissingError, IpcArtworkP
 from kobeestudio.integration.ipc_session import IpcSession, unique_client_name
 from kobeestudio.integration.platform_branding import (
     activate_application,
+    raise_window,
     configure_application_branding,
     configure_display_scaling,
     configure_process_identity,
@@ -296,6 +297,7 @@ def main(startup_action=None) -> int:
                 app.SetTopWindow(dialog)
                 dialog.Show(True)
                 dialog.Raise()
+                raise_window(dialog.GetHandle())
                 dialog.SetFocus()
                 dialog.RequestUserAttention(wx.USER_ATTENTION_INFO)
                 # Cocoa occasionally ignores Raise while the KiCad click is

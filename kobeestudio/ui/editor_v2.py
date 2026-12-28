@@ -12,6 +12,7 @@ import base64
 import json
 import math
 import re
+import sys
 import traceback
 import threading
 from pathlib import Path
@@ -31,7 +32,7 @@ from ..core.machine_codes import (
     CODE128_MIN_MODULE_MM,
     QR_MIN_MODULE_MM,
 )
-from ..core.measurement_units import MeasurementUnit, from_millimetres, to_millimetres
+from ..core.measurement_units import MeasurementUnit, format_measurement, from_millimetres, to_millimetres
 from ..core.pin_header import HEADER_PITCH_CHOICES, PinHeaderSpec, maximum_pin_label_height
 from ..core.project_data import (
     ProjectData,
@@ -465,6 +466,8 @@ class EditorTextField(wx.Panel):
         self.SetMinSize(wx.Size(104, 76 if multiline else 34))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.editor.Bind(wx.EVT_TEXT, self._relay_text)
+        if multiline and sys.platform == "win32":
+            self.editor.Bind(wx.EVT_TEXT_PASTE, self._on_paste)
 
     def GetValue(self):
         return self.editor.GetValue()
@@ -477,6 +480,24 @@ class EditorTextField(wx.Panel):
 
     def WriteText(self, value):
         self.editor.WriteText(str(value))
+
+    def _on_paste(self, event):
+        """Keep every pasted line break visible.
+
+        The Windows text box shows text with bare line breaks, such as from a
+        web page, as one joined line. Writing it through wx converts them.
+        """
+        data = wx.TextDataObject()
+        found = False
+        if wx.TheClipboard.Open():
+            try:
+                found = wx.TheClipboard.GetData(data)
+            finally:
+                wx.TheClipboard.Close()
+        if not found:
+            event.Skip()
+            return
+        self.editor.WriteText(data.GetText().replace("\r\n", "\n").replace("\r", "\n"))
 
     def SetMaxLength(self, length):
         self.editor.SetMaxLength(int(length))
@@ -799,6 +820,7 @@ class PreviewCanvas(wx.Panel):
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self._filled = ()
         self._strokes = ()
+        self._stroke_widths_mm = ()
         self._guides = ()
         self._layer = FRONT_SILKSCREEN
         self._error = None
@@ -829,7 +851,9 @@ class PreviewCanvas(wx.Panel):
     def set_artwork(self, filled, strokes, guides, layer, error=None):
         self._size_timer.Stop()
         self._filled = tuple(tuple(poly) for poly in filled)
+        strokes = tuple(strokes)
         self._strokes = tuple(tuple(stroke.points) for stroke in strokes)
+        self._stroke_widths_mm = tuple(stroke.width_mm for stroke in strokes)
         self._guides = tuple(tuple(poly) for poly in guides)
         self._layer = layer
         self._error = error
@@ -845,6 +869,18 @@ class PreviewCanvas(wx.Panel):
             self._transform_start = None
         self._rebuild_cache()
         self.Refresh(False)
+
+    def _stroke_extent(self):
+        """Return a box around the drawn outlines, including their width."""
+        spans = [
+            (point.x - width / 2.0, point.y - width / 2.0, point.x + width / 2.0, point.y + width / 2.0)
+            for points, width in zip(self._strokes, self._stroke_widths_mm) for point in points
+        ]
+        if not spans:
+            return ()
+        left, top = min(item[0] for item in spans), min(item[1] for item in spans)
+        right, bottom = max(item[2] for item in spans), max(item[3] for item in spans)
+        return (Point(left, top), Point(right, top), Point(right, bottom), Point(left, bottom))
 
     def _transform_frame(self):
         """Return the graphic's rotated frame corners in board coordinates."""
@@ -990,7 +1026,8 @@ class PreviewCanvas(wx.Panel):
             # Fit the frame too, with room for the rotation handle outside it.
             frame = self._transform_frame()
             margin = min(0.3, max(0.12, 36.0 / max(1, height))) if frame else 0.12
-            sources = tuple(self._filled) + tuple(self._strokes) + tuple(self._guides) + ((frame,) if frame else ())
+            extents = tuple(item for item in (frame, self._stroke_extent()) if item)
+            sources = tuple(self._filled) + tuple(self._strokes) + tuple(self._guides) + extents
             converted = preview_polygons(sources, self._layer)
             raw_points = [point for polygon in converted for point in polygon]
             if raw_points:
@@ -1002,8 +1039,8 @@ class PreviewCanvas(wx.Panel):
                 self._preview_centre=((min_x+max_x)/2.0,(min_y+max_y)/2.0)
             fitted = fit_preview_polygons(converted, width, height, margin=margin)
             device = self._device_points(fitted)
-            if frame:
-                device = device[:-1]
+            if extents:
+                device = device[:-len(extents)]
             filled_end = len(self._filled)
             stroke_end = filled_end + len(self._strokes)
             self._cache = (
@@ -1049,9 +1086,9 @@ class PreviewCanvas(wx.Panel):
             if filled:
                 dc.DrawPolygonList(filled)
             dc.SetBrush(wx.TRANSPARENT_BRUSH)
-            for points in strokes:
+            for points, width_mm in zip(strokes, self._stroke_widths_mm):
                 if len(points) > 1:
-                    dc.SetPen(wx.Pen(foreground, 2))
+                    dc.SetPen(wx.Pen(foreground, max(1, round(width_mm * self._preview_scale))))
                     dc.DrawLines(points + [points[0]])
             for index, points in enumerate(guides):
                 if len(points) > 1:
@@ -1490,6 +1527,7 @@ class ToolPage(wx.Panel):
             label_control = self.field_widgets.get(key, (None,))[0]
             if label_control is not None:
                 label_control.SetLabel(self._unit_label(base_label))
+        self._on_header_pitch_changed(None)
         self._update_container_ui()
         self.Layout()
         self.content.FitInside()
@@ -2728,10 +2766,12 @@ class ToolPage(wx.Panel):
                 self._fit_header_size(
                     "HeightCtrl", wanted_mm, self._header_label_height_limit(wanted_mm, maximum_mm)
                 )
-            height.SetToolTip("Maximum text height for this pitch: {:.2f} mm".format(maximum_mm))
+            height.SetToolTip("Maximum text height for this pitch: {}".format(self._shown_length(maximum_mm)))
             if hasattr(self, "header_pitch_limit"):
                 self.header_pitch_limit.SetLabel(
-                    "Maximum label height at {:.2f} mm pitch: {:.2f} mm".format(pitch, maximum_mm)
+                    "Maximum label height at {} pitch: {}".format(
+                        self._shown_length(pitch), self._shown_length(maximum_mm)
+                    )
                 )
         if event is not None:
             self._fit_header_openings()
@@ -2751,6 +2791,11 @@ class ToolPage(wx.Panel):
         self._fit_header_size(
             "HeightCtrl", wanted_mm, self._header_label_height_limit(wanted_mm, maximum_mm)
         )
+
+    def _shown_length(self, value_mm):
+        """Write a length in the unit chosen in Settings."""
+        unit = MeasurementUnit.parse(self.measurement_unit)
+        return format_measurement(value_mm, unit, 1 if unit is MeasurementUnit.MILS else 2)
 
     def _header_pitch_mm(self):
         choice = self.controls["HeaderPitchChoice"].GetStringSelection()

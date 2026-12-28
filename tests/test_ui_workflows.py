@@ -165,6 +165,81 @@ class EditorWorkflowTests(unittest.TestCase):
             dialog._timer.Stop()
             dialog.Destroy()
 
+    def test_selected_connector_artwork_stays_off_square_pads(self):
+        from kipy.board_types import FootprintInstance, Pad
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import PSS_CIRCLE, PSS_RECTANGLE
+
+        def covers(polygon, x, y):
+            inside = False
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                if (a.y > y) != (b.y > y) and x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x:
+                    inside = not inside
+            return inside
+
+        for pitch, side in ((1.27, 1.0), (2.54, 1.7), (5.08, 3.0)):
+            connector = FootprintInstance()
+            connector.definition.id.library = "Connector_PinHeader"
+            for number in (1, 2, 3, 4):
+                pad = Pad()
+                pad.number = str(number)
+                pad.position = Vector2.from_xy_mm(50, 60 + number * pitch)
+                copper = pad.padstack.copper_layers[0]
+                copper.size = Vector2.from_xy_mm(side, side)
+                copper.shape = PSS_RECTANGLE if number == 1 else PSS_CIRCLE
+                connector.definition.add_item(pad)
+            session = SimpleNamespace(selected_artwork=lambda: None, selected_items=lambda: [connector])
+            dialog = StudioEditorDialog(
+                None, str(Path(self.data.name) / "config.json"),
+                TextGeometry().buzzard, lambda *_: None, editor_session=session,
+            )
+            try:
+                dialog._render_preview()
+                self.assertIsNone(dialog.error)
+                # The first guide is the whole opening; one circle per pin follows.
+                centres = [
+                    (sum(point.x for point in guide) / len(guide), sum(point.y for point in guide) / len(guide))
+                    for guide in dialog.artwork.guides[1:]
+                ]
+                self.assertEqual(4, len(centres))
+                half = side / 2
+                for x, y in centres:
+                    for corner in ((-half, -half), (half, -half), (half, half), (-half, half)):
+                        with self.subTest(pitch=pitch, corner=corner):
+                            self.assertFalse(any(
+                                covers(list(polygon), x + corner[0], y + corner[1])
+                                for polygon in dialog.artwork.filled_polygons
+                            ))
+            finally:
+                dialog._timer.Stop()
+                dialog.Destroy()
+
+    def test_preview_outline_follows_the_chosen_width(self):
+        from kobeestudio.core.composition import Point
+        from kobeestudio.core.studio_artwork import StrokePath
+
+        square = (Point(0, 0), Point(10, 0), Point(10, 6), Point(0, 6))
+        preview = self.dialog.preview
+        preview.SetSize(wx.Size(600, 400))
+        pens = []
+        for width in (0.15, 0.6, 2.0):
+            preview.set_artwork((), (StrokePath(square, width),), (), "F.SilkS")
+            pens.append(width * preview._preview_scale)
+            # The whole outline, not just its centre line, fits the canvas.
+            half = pens[-1] / 2
+            for point in preview._cache[1][0]:
+                self.assertLess(abs(point.x) + half, 300)
+                self.assertLess(abs(point.y) + half, 200)
+        self.assertLess(pens[0] * 3, pens[1])
+        self.assertLess(pens[1] * 2.5, pens[2])
+
+    def test_connector_height_hint_uses_the_chosen_unit(self):
+        self.dialog._select_tool("Connector Overlay")
+        page = self.dialog.page_by_tool["Connector Overlay"]
+        self.assertIn("2.54 mm pitch: 2.34 mm", page.header_pitch_limit.GetLabel())
+        page.set_measurement_unit("mil")
+        self.assertIn("100.0 mil pitch: 92.1 mil", page.header_pitch_limit.GetLabel())
+
     def test_selected_connector_prefills_an_editable_new_overlay(self):
         from kipy.board_types import FootprintInstance, Pad
         from kipy.geometry import Vector2

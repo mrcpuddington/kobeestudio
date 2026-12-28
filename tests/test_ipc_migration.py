@@ -319,7 +319,7 @@ class IpcMigrationTests(unittest.TestCase):
     def test_connector_prefill_uses_numbered_pad_geometry_and_net_names(self):
         from kipy.board_types import FootprintInstance, Pad
         from kipy.geometry import Vector2
-        from kipy.proto.board.board_types_pb2 import BL_B_Cu, BL_F_Cu
+        from kipy.proto.board.board_types_pb2 import BL_B_Cu, BL_F_Cu, PSS_OVAL, PSS_RECTANGLE
 
         connector = FootprintInstance()
         connector.definition.id.library = "Connector_PinHeader_2.54mm"
@@ -341,8 +341,14 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual("End", settings["HeaderPin1Choice"])
         self.assertEqual(2.0, settings["HeaderPadClearanceCtrl"])
         # The opening clears pads wider than the usual 2 mm.
-        connector.definition.pads[1].padstack.copper_layers[0].size = Vector2.from_xy_mm(1.5, 2.6)
+        copper = connector.definition.pads[1].padstack.copper_layers[0]
+        copper.size = Vector2.from_xy_mm(1.5, 2.6)
+        copper.shape = PSS_OVAL
         self.assertEqual(2.8, connector_prefill([connector])["HeaderPadClearanceCtrl"])
+        # Square corners reach further than the sides: 1.7 * sqrt(2) + 0.2.
+        copper.size = Vector2.from_xy_mm(1.7, 1.7)
+        copper.shape = PSS_RECTANGLE
+        self.assertEqual(2.61, connector_prefill([connector])["HeaderPadClearanceCtrl"])
         connector.layer = BL_B_Cu
         self.assertEqual("Start", connector_prefill([connector])["HeaderPin1Choice"])
         self.assertIsNone(connector_prefill([connector, connector]))

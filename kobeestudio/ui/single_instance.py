@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from ..integration.platform_branding import allow_foreground
+
 
 class StudioWindowSingleton:
     """Own, or request focus for, the one running Studio editor window."""
@@ -83,6 +85,7 @@ class StudioWindowSingleton:
             token = str(metadata["token"])
             if not 1 <= port <= 65535 or not token:
                 return False
+            allow_foreground(metadata.get("pid", 0))
             with socket.create_connection(("127.0.0.1", port), timeout=0.25) as client:
                 client.sendall((token + "\n").encode("ascii"))
             return True

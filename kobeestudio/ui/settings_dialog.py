@@ -1246,11 +1246,17 @@ class SettingsDialog(AsyncDialog):
         face_keys = self._font_face_keys(family)
         choices = tuple(self._font_face_label(key) for key in face_keys)
         chooser = wx.MultiChoiceDialog(self, "Choose one or more faces to install", str(family.get("family", "Google Font")), choices)
+        if len(choices) == 1:
+            chooser.SetSelections([0])
         try:
             if chooser.ShowModal() != wx.ID_OK:
                 return
             if not chooser.GetSelections():
                 self.font_status.SetLabel("No faces selected; nothing was downloaded.")
+                wx.MessageBox(
+                    "No faces were ticked, so nothing was installed.",
+                    "Install font", wx.OK | wx.ICON_INFORMATION, self,
+                )
                 return
             selected = tuple(face_keys[index] for index in chooser.GetSelections())
         finally: chooser.Destroy()
@@ -1693,7 +1699,7 @@ class SettingsDialog(AsyncDialog):
 
     def _reset_library(self, event):
         if wx.MessageBox(
-            "This removes all custom SVGs, quick labels, variable templates, reusable Project Data fields, profiles, display preferences, recovery copies, and hidden-item choices. Bundled defaults remain. Continue?",
+            "This removes all installed fonts, custom SVGs, component presets, quick labels, variable templates, reusable Project Data fields, profiles, display preferences, recovery copies, and hidden-item choices. Bundled defaults remain. Continue?",
             "Reset Kobee Studio data",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
             self,
