@@ -113,6 +113,40 @@ def configure_window_branding(window: Any, icon_path: Path, wx_module: Any) -> b
         return False
 
 
+def allow_foreground(process_id: int) -> bool:
+    """Let another Kobee process bring its window to the front on Windows.
+
+    Windows only lets the program the user just clicked do this. The toolbar
+    click starts a new process, so it hands that right to the open window.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_ulong(int(process_id))))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def raise_window(handle: int) -> bool:
+    """Bring one of this process's windows in front of KiCad on Windows.
+
+    Without the foreground right Windows only flashes the taskbar button.
+    Making the window topmost for a moment puts it in front even then, and it
+    does not stay above other programs afterwards.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        window = ctypes.c_void_p(int(handle))
+        keep_place = 0x0001 | 0x0002 | 0x0010  # no size, no move, no activate
+        for position in (-1, -2):  # topmost, then normal again
+            user32.SetWindowPos(window, ctypes.c_void_p(position), 0, 0, 0, 0, keep_place)
+        return bool(user32.SetForegroundWindow(window))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 def activate_application(platform_name: Optional[str] = None) -> bool:
     """Ask the OS to foreground Kobee's existing GUI process.
 

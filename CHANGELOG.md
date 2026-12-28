@@ -27,7 +27,14 @@
   less used to stop with an error until the text and pin openings were reduced by
   hand. They now fit the spacing, and return to the chosen size when there is room.
 - Opening Connector Overlay from a selected connector sizes the opening to clear
-  large terminal pads, which 2 mm did not cover, and fits tall letters in net names.
+  large terminal pads and the corners of square pin 1 pads, which 2 mm did not
+  cover, and fits tall letters in net names.
+- The preview draws outlines at their real width instead of one thin line.
+- On Windows, clicking the toolbar button again brings an open Kobee Studio window
+  in front of KiCad, and pasted text keeps its line breaks visible.
+- A Google font with one style is ticked for you when installing, and a message
+  says so when nothing was ticked. The reset warning lists every kind of data it
+  removes, and the connector height hint follows the chosen unit.
 - Added 3.00, 3.96, 4.20, 7.50 and 7.62 mm to the connector pitch list.
   [#40](https://github.com/mrcpuddington/kobeestudio/issues/40)
 - Characters missing from a typeface are named instead of silently left out.
