@@ -185,7 +185,7 @@ class SettingsSidebar(SurfacePanel):
         self.SetMinSize(wx.Size(184, -1))
 
     def paint_content(self, dc, colours):
-        draw_mark(dc, 26, 20, 22, colours["text"])
+        draw_mark(dc, 26, 20, 22, colours["accent"])
         dc.SetFont(ui_font(wx, 1.35, "medium"))
         dc.SetTextForeground(colours["text"])
         dc.DrawText("Settings", 58, 31 - dc.GetTextExtent("Settings").height // 2)

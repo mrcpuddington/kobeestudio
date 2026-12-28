@@ -1,6 +1,6 @@
 <h1 align="center">Kobee Studio</h1>
 
-<div align="center"><img src="kobeestudio/resources/kobee-bee.png" alt="Kobee Studio" width="128"></div>
+<div align="center"><img src="kobeestudio/resources/kobee-studio-icon.png" alt="Kobee Studio" width="128"></div>
 
 <h2 align="center">Modern PCB graphics for KiCad</h2>
 

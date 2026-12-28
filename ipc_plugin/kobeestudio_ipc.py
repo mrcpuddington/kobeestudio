@@ -155,8 +155,8 @@ BRAND_ICON = next(
             SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-platform-icon.png",
             PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-studio-app-icon.png",
             SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-app-icon.png",
-            PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-bee.png",
-            SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-bee.png",
+            PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-studio-icon.png",
+            SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-icon.png",
         )
         if path.is_file()
     ),

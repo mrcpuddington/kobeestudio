@@ -295,7 +295,7 @@ class WindowTests(unittest.TestCase):
         with mock.patch.object(SettingsDialog, "ShowModal", inspect):
             dialog._open_settings()
         self.assertEqual(1, len(opened))
-        source = Path(__file__).resolve().parents[1] / "kobeestudio/resources/kobee-bee.png"
+        source = Path(__file__).resolve().parents[1] / "kobeestudio/resources/kobee-studio-icon.png"
         converter = PngTraceDialog(self.frame, source)
         self.addCleanup(converter.Destroy)
         found.extend(self._misplaced_in_static_boxes(converter))

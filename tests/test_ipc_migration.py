@@ -615,6 +615,23 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertGreaterEqual(app_icon_size[0], 1024)
         self.assertEqual(app_icon_size[0], app_icon_size[1])
 
+    def test_every_icon_is_the_blue_kobee_mark(self):
+        from PIL import Image
+
+        icons = [
+            ROOT / "ipc_plugin/kobee-toolbar-24.png",
+            ROOT / "ipc_plugin/kobee-toolbar-48.png",
+            ROOT / "pcm/resources/icon.png",
+        ] + sorted((ROOT / "kobeestudio/resources").glob("kobee-*.png"))
+        self.assertEqual(6, len(icons))
+        for path in icons:
+            with self.subTest(icon=path.name), Image.open(path) as image:
+                size = image.width
+                pixels = image.convert("RGBA")
+                self.assertEqual((43, 80, 224, 255), pixels.getpixel((size // 2, size // 2)))
+                self.assertEqual((255, 255, 255, 255), pixels.getpixel((size // 4, size // 4)))
+                self.assertEqual(0, pixels.getpixel((0, 0))[3])
+
     def test_pcm_metadata_matches_ipc_manifest_and_catalog_icon_rules(self):
         manifest = json.loads((ROOT / "ipc_plugin/plugin.json").read_text(encoding="utf-8"))
         metadata = json.loads((ROOT / "pcm/metadata_template.json").read_text(encoding="utf-8"))

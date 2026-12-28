@@ -345,7 +345,7 @@ class BrandedHeader(SurfacePanel):
 
     def paint_content(self, dc, colours):
         height = self.GetClientSize().height
-        draw_mark(dc, 20, (height - 27) // 2, 26, colours["text"])
+        draw_mark(dc, 20, (height - 27) // 2, 26, colours["accent"])
         if self.compact:
             return
         for font, text, x, colour in (
