@@ -25,10 +25,6 @@ _LIGHT = {
     "selected": (38, 40, 39),
     "on_selected": (255, 255, 255),
     "grid": (226, 226, 226),
-    "board": (89, 91, 90),
-    "board_grid": (95, 97, 96),
-    "board_edge": (172, 173, 173),
-    "mark": (185, 199, 255),
     "error": (180, 45, 35),
 }
 _DARK = {
@@ -45,13 +41,14 @@ _DARK = {
     "selected": (238, 239, 238),
     "on_selected": (27, 29, 28),
     "grid": (32, 34, 33),
+    "error": (255, 150, 138),
+}
+_SHARED = {
+    # The preview is dark in both appearances, so white artwork stands out.
     "board": (18, 20, 19),
     "board_grid": (26, 28, 27),
     "board_edge": (136, 137, 137),
     "mark": (157, 177, 255),
-    "error": (255, 150, 138),
-}
-_SHARED = {
     "button": (49, 91, 250),
     "button_hover": (32, 70, 218),
     "on_button": (255, 255, 255),

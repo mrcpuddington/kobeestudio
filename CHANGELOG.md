@@ -5,6 +5,7 @@
 - New look for the whole app in light and dark, matching the new Kobee design.
   Each tool shows its main settings first, with the rest in sections that
   summarise their current values. The preview sits on a neutral board.
+- The preview has the same near-black background in the light and dark themes.
 - New blue Kobee icon in the KiCad toolbar, the Plugin and Content Manager, the
   macOS Dock, the Windows taskbar and the app itself, replacing the bee.
 - Settings, Project Data, Board cleanup and every pop-up window use the same
