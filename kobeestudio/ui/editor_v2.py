@@ -91,8 +91,10 @@ from .settings_dialog import PngTraceDialog, SettingsDialog
 from .project_data_ui import ProjectDataPage
 from ..integration.ipc_artwork import IpcArtworkPlacement, METADATA_FIELD_NAME, decode_metadata
 from .theme import apply_native_theme, clear_native_background, design_colours, match_native_appearance, mono_font, set_appearance_preference, ui_font
+from .dialogs import TextPrompt, message_box
 from .themed_controls import (
     FieldFlow,
+    Hairline,
     KobeeTab,
     SectionRow,
     SurfacePanel,
@@ -100,6 +102,7 @@ from .themed_controls import (
     ThemedCheckBox,
     ThemedChoice,
     ThemedListBox,
+    prepare_painted_control,
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
     ThemedTextButton,
@@ -155,6 +158,8 @@ from .main_dialog import (
 )
 
 
+# Beyond this, each change would stop the window for several seconds.
+LONG_TEXT_LENGTH = 600
 KOBEE_STUDIO_DOCS_URL = "https://kobee.com.au/tutorials/kobee-studio-docs"
 PREVIEW_COLOURS = {
     FRONT_COPPER: "copper",
@@ -162,6 +167,9 @@ PREVIEW_COLOURS = {
     FRONT_MASK: "mask",
     BOTTOM_MASK: "mask",
 }
+# Artwork stores the American spelling; the editor shows the one used elsewhere.
+ALIGNMENT_LABELS = {"Left": "Left", "Center": "Centre", "Right": "Right"}
+
 PREVIEW_LAYER_LABELS = {
     "F.SilkS": "Front silk",
     "B.SilkS": "Back silk",
@@ -409,6 +417,12 @@ class CleanupPicture(wx.Panel):
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
 
+    def AcceptsFocus(self):
+        return False  # only a picture, so Tab skips it
+
+    def AcceptsFocusFromKeyboard(self):
+        return False
+
     def _on_paint(self, event):
         palette = _palette()
         dc = buffered_paint_dc(self)
@@ -547,9 +561,7 @@ class SegmentedChoice(wx.Control):
         self.Bind(wx.EVT_PAINT, self._on_paint)
         bind_click(self, self._on_click)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
-
-        for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS):
-            self.Bind(event_type, lambda event: (self.Refresh(False), event.Skip()))
+        prepare_painted_control(self)
 
     def natural_width(self):
         """Width that shows every option in full."""
@@ -664,8 +676,7 @@ class PickerButton(wx.Control):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-        for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS):
-            self.Bind(event_type, lambda event: (self.Refresh(False), event.Skip()))
+        prepare_painted_control(self)
         self._refresh_label()
 
     def _refresh_label(self):
@@ -847,6 +858,9 @@ class PreviewCanvas(wx.Panel):
         self.Bind(wx.EVT_LEFT_UP, self._on_left_up)
         self.Bind(wx.EVT_MOTION, self._on_motion)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_left_up)
+
+    def AcceptsFocusFromKeyboard(self):
+        return False  # used with the mouse only, so Tab skips it
 
     def set_artwork(self, filled, strokes, guides, layer, error=None):
         self._size_timer.Stop()
@@ -1155,7 +1169,11 @@ class FlowText(wx.StaticText):
                 super().SetLabel(self.text)
         finally:
             self._flowing = False
+        self.SetMinSize(wx.DefaultSize)  # the best size is never below this
         self.InvalidateBestSize()
+        # The text follows its card. Its longest line must not widen the card,
+        # which would squeeze the one beside it.
+        self.SetMinSize(wx.Size(1, self.GetBestSize().height))
 
 
 class ToolPage(wx.Panel):
@@ -1196,7 +1214,8 @@ class ToolPage(wx.Panel):
         )
         self.content.SetBackgroundColour(_palette()["panel"])
         self.content.SetScrollRate(0, 12)
-        if hasattr(self.content, "ShowScrollbars"):
+        if sys.platform == "darwin" and hasattr(self.content, "ShowScrollbars"):
+            # Cocoa's own rail stays bright in a dark window.
             never = getattr(wx, "SHOW_SB_NEVER", 0)
             self.content.ShowScrollbars(never, never)
         # Native controls must live on an ordinary panel rather than directly
@@ -1245,6 +1264,11 @@ class ToolPage(wx.Panel):
         self.content_panel.Layout()
         for text in self.flow_texts:
             text.flow()
+        if self._card_layout_columns == 2 and self.flow_texts:
+            # Cards side by side start their pictures and buttons level.
+            height = max(text.GetMinSize().height for text in self.flow_texts)
+            for text in self.flow_texts:
+                text.SetMinSize(wx.Size(1, height))
         content_height = max(1, self.columns_sizer.CalcMin().height)
         content_size = wx.Size(
             max(1, viewport.width),
@@ -1256,6 +1280,8 @@ class ToolPage(wx.Panel):
         self.content.Refresh(False)
         if scroll_to_top:
             self.content.Scroll(0, 0)
+        if self.content.GetClientSize().width != viewport.width:
+            self._schedule_layout()  # the scrollbar has just come or gone
 
     def _card(self, title):
         section = self._section_for_card(title)
@@ -2029,7 +2055,8 @@ class ToolPage(wx.Panel):
         self.font_favourite.Bind(wx.EVT_CHECKBOX, self._on_font_favourite_changed)
         max_height = maximum_pin_label_height() if self.mode == "2.54 mm Pin Header" else 128
         self._add(grid, "HeightCtrl", "Text height (mm)", self.spin(0.1, max_height, defaults.get("HeightCtrl", 1.2), 0.1))
-        self._add(grid, "AlignmentChoice", "Alignment", self.choice(("Left", "Center", "Right"), defaults.get("AlignmentChoice", "Center")))
+        self._add(grid, "AlignmentChoice", "Alignment", self.choice(
+            ("Left", "Centre", "Right"), ALIGNMENT_LABELS.get(defaults.get("AlignmentChoice"), "Centre")))
         self._add(grid, "LineSpacingCtrl", "Line spacing", self.spin(0.1, 10, 1.5, 0.1))
         # These tools draw one line per label, so line spacing has no effect.
         self._set_field_visible(
@@ -2415,10 +2442,10 @@ class ToolPage(wx.Panel):
                 )
                 self._add_cleanup_operation(
                     "Remove silkscreen",
-                    "Remove component graphics and free text on front and back silk. Existing Kobee designator labels are preserved.",
+                    "Remove component graphics and text on front and back silk, including KiCad's own reference and value text. Designator labels made with Kobee Studio are kept.",
                     "silkscreen",
                     {"silkscreen": True, "designator": True},
-                    {"silkscreen": False, "designator": True},
+                    {"silkscreen": False, "designator": False},
                 )
             else:
                 box = self._card("Designator automation")
@@ -2590,7 +2617,7 @@ class ToolPage(wx.Panel):
         return settings
 
     def _save_variable_template(self, event=None, template_id=None, default_name=""):
-        prompt = wx.TextEntryDialog(self, "Name this reusable variable label:", "Save variable template", default_name)
+        prompt = TextPrompt(self, "Name this reusable variable label:", "Save variable template", default_name)
         try:
             if prompt.ShowModal() != wx.ID_OK:
                 return
@@ -2602,7 +2629,7 @@ class ToolPage(wx.Panel):
             )
             self._refresh_variable_templates(saved.template_id)
         except (OSError, TypeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save variable template", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save variable template", wx.OK | wx.ICON_ERROR, self)
         finally:
             prompt.Destroy()
 
@@ -2620,14 +2647,14 @@ class ToolPage(wx.Panel):
             )
             self._refresh_variable_templates(saved.template_id)
         except (OSError, TypeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not update variable template", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not update variable template", wx.OK | wx.ICON_ERROR, self)
 
     def _delete_variable_template(self, event=None):
         selected = self._selected_variable_template()
         if selected is None:
             return
         _label, template, store = selected
-        if wx.MessageBox(
+        if message_box(
             "Delete the saved variable template “{}”?".format(template.name),
             "Delete variable template",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -2638,7 +2665,7 @@ class ToolPage(wx.Panel):
             store.delete(template.template_id)
             self._refresh_variable_templates()
         except (OSError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not delete variable template", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete variable template", wx.OK | wx.ICON_ERROR, self)
 
     def _insert_selected_variable(self, event=None):
         choice = self.controls["VariableInsertChoice"]
@@ -2926,7 +2953,7 @@ class ToolPage(wx.Panel):
             if source.suffix.lower() == ".png":
                 repair_advice = ""
         except (OSError, RuntimeError, UnicodeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not import graphic", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not import graphic", wx.OK | wx.ICON_ERROR, self)
             return
 
         self._graphic_fallback_id = "embedded.{}".format(source.stem)
@@ -3110,6 +3137,8 @@ class ToolPage(wx.Panel):
             settings["FontComboBox"] = self._font_renderer(settings["FontComboBox"])
         if "SubtitleFontChoice" in settings and settings["SubtitleFontChoice"] != MATCH_MAIN_TYPEFACE:
             settings["SubtitleFontChoice"] = self._font_renderer(settings["SubtitleFontChoice"])
+        if settings.get("AlignmentChoice") == "Centre":
+            settings["AlignmentChoice"] = "Center"  # the stored spelling
         for key in MEASUREMENT_SETTING_KEYS:
             if key in settings:
                 settings[key] = self._measurement_mm(key)
@@ -3191,6 +3220,8 @@ class ToolPage(wx.Panel):
                 raw_value = settings[key]
                 if key in ("FontComboBox", "SubtitleFontChoice") and raw_value != MATCH_MAIN_TYPEFACE:
                     raw_value = self._font_label(raw_value)
+                if key == "AlignmentChoice":
+                    raw_value = ALIGNMENT_LABELS.get(raw_value, raw_value)
                 if key in ("StartCapChoice", "EndCapChoice"):
                     raw_value = {
                         "Skew /": "Skew left",
@@ -3269,6 +3300,7 @@ class StudioEditorDialog(AsyncDialog):
         self.preferences_store = AppPreferencesStore(self.data_root)
         self.profile_store = SettingsProfileStore(self.data_root)
         self.preferences = self.preferences_store.load()
+        self._appearance_notice_due = False
         effective_unit = self.preferences.measurement_unit
         self.measurement_unit = effective_unit
         set_appearance_preference(self.preferences.appearance)
@@ -3539,9 +3571,7 @@ class StudioEditorDialog(AsyncDialog):
         # without a preview fill the window; see _show_active_page.
         self.pages.SetMinSize(wx.Size(380, 300))
         workspace.Add(self.pages, 1, wx.EXPAND)
-        self.page_line = wx.Panel(self, size=wx.Size(1, -1))
-        self.page_line.SetMinSize(wx.Size(1, -1))
-        self.page_line.SetBackgroundColour(palette["line"])
+        self.page_line = Hairline(self)
         workspace.Add(self.page_line, 0, wx.EXPAND)
 
         preview_panel = wx.Panel(self, style=wx.BORDER_NONE)
@@ -3571,6 +3601,7 @@ class StudioEditorDialog(AsyncDialog):
             toggle.Bind(wx.EVT_CHECKBOX, self._on_target_layers_changed)
             placement_sizer.Add(toggle, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 9)
             self.layer_toggles[layer] = toggle
+        self.placement_bar.Bind(wx.EVT_SIZE, self._on_placement_bar_size)
         preview_root.Add(self.placement_bar, 0, wx.EXPAND)
 
         self.preview = PreviewCanvas(preview_panel)
@@ -3616,7 +3647,7 @@ class StudioEditorDialog(AsyncDialog):
         footer = wx.BoxSizer(wx.HORIZONTAL)
         self.footer.SetSizer(footer)
         self.footer_shortcut = wx.StaticText(
-            self.footer, label="Ctrl/Shift + Enter places artwork", style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE)
+            self.footer, label="Ctrl + Enter places artwork", style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE)
         self.footer_shortcut.SetFont(ui_font(wx, 0.93))
         self.footer_shortcut.SetForegroundColour(palette["muted"])
         self.footer_shortcut.keep_colour = True
@@ -3690,6 +3721,19 @@ class StudioEditorDialog(AsyncDialog):
             wx.CallAfter(self._layout_preview)
         event.Skip()
 
+    def _on_placement_bar_size(self, event):
+        """Give the layer ticks a second row as soon as they need one."""
+        event.Skip()
+        # The row knows its height only after it was laid out at this width.
+        self.placement_bar.Layout()
+        wx.CallAfter(self._fit_placement_bar)
+
+    def _fit_placement_bar(self):
+        if self and not self.IsBeingDeleted():
+            self.placement_bar.InvalidateBestSize()
+            if self.placement_bar.GetSizer().CalcMin().height != self.placement_bar.GetSize().height:
+                self.preview_panel.Layout()
+
     def _layout_preview(self):
         if self and not self.IsBeingDeleted():
             self.preview_panel.Layout()
@@ -3703,6 +3747,10 @@ class StudioEditorDialog(AsyncDialog):
             button.Show(active and self.page_by_tool["Project Data"].usable)
         if active:
             self.footer_shortcut.SetLabel(status or self.page_by_tool["Project Data"].status)
+            # A narrow window shortens this line; the tooltip keeps it whole.
+            self.footer_shortcut.SetToolTip(self.footer_shortcut.GetLabel())
+        else:
+            self.footer_shortcut.UnsetToolTip()
         self.footer.Layout()
 
     def _profile_module(self):
@@ -3728,7 +3776,7 @@ class StudioEditorDialog(AsyncDialog):
             self._apply_profile_settings(dict(profile.settings))
             self._refresh_profile_bar()
         except (OSError, ValueError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not recall profile", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not recall profile", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
@@ -3742,21 +3790,17 @@ class StudioEditorDialog(AsyncDialog):
             except (OSError, ValueError, LookupError):
                 self._recalled_profile_ids.pop(module, None)
         if recalled is not None:
-            choice = wx.MessageDialog(
-                self,
+            result = message_box(
                 "You recalled “{}”. Save these current settings as a new profile, or overwrite that profile?".format(recalled.name),
                 "Save profile",
                 wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
+                self,
+                labels=("Save as new", "Overwrite"),
             )
-            try:
-                choice.SetYesNoLabels("Save as new", "Overwrite “{}”".format(recalled.name))
-                result = choice.ShowModal()
-            finally:
-                choice.Destroy()
-            if result == wx.ID_CANCEL:
+            if result == wx.CANCEL:
                 return
-            if result == wx.ID_NO:
-                confirmation = wx.MessageBox(
+            if result == wx.NO:
+                confirmation = message_box(
                     "Overwrite “{}” with the current {} settings? This replaces its saved values.".format(
                         recalled.name, MODULE_LABELS_FOR_PROFILE[module].lower()
                     ),
@@ -3768,9 +3812,9 @@ class StudioEditorDialog(AsyncDialog):
                     self.profile_store.save(module, recalled.name, self.CurrentSettings(), profile_id=recalled.profile_id)
                     self._refresh_profile_bar()
                 except (OSError, ValueError) as error:
-                    wx.MessageBox(str(error), "Could not overwrite profile", wx.OK | wx.ICON_ERROR, self)
+                    message_box(str(error), "Could not overwrite profile", wx.OK | wx.ICON_ERROR, self)
                 return
-        prompt = wx.TextEntryDialog(self, "Profile name", "Save {} settings as a profile".format(MODULE_LABELS_FOR_PROFILE[module].lower()))
+        prompt = TextPrompt(self, "Profile name", "Save {} settings as a profile".format(MODULE_LABELS_FOR_PROFILE[module].lower()))
         try:
             if prompt.ShowModal() != wx.ID_OK:
                 return
@@ -3778,7 +3822,7 @@ class StudioEditorDialog(AsyncDialog):
             self._recalled_profile_ids[module] = profile.profile_id
             self._refresh_profile_bar()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save profile", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save profile", wx.OK | wx.ICON_ERROR, self)
         finally:
             prompt.Destroy()
 
@@ -3886,7 +3930,7 @@ class StudioEditorDialog(AsyncDialog):
             )
         except Exception as error:
             traceback.print_exc()
-            wx.MessageBox(
+            message_box(
                 "Kobee could not open Settings. Your project and existing settings were not changed.\n\n{}".format(error),
                 "Could not open Settings", wx.OK | wx.ICON_ERROR, self,
             )
@@ -3914,6 +3958,14 @@ class StudioEditorDialog(AsyncDialog):
             pass
         self._refresh_profile_bar()
         self.request_preview()
+        if self._appearance_notice_due:
+            self._appearance_notice_due = False
+            message_box(
+                "The appearance preference was saved and will be applied the next time Kobee Studio opens.",
+                "Kobee Studio Appearance",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
 
     def _render_font_settings_preview(self, path, renderer_name, sample):
         """Render Settings' selected face through the PCB polygon pipeline."""
@@ -3938,7 +3990,7 @@ class StudioEditorDialog(AsyncDialog):
         )
 
     def _show_profile_help(self):
-        wx.MessageBox(
+        message_box(
             "Profiles save the current settings for this tool, such as its typography, container, symbol, and target layers. "
             "Load applies a saved profile. Save lets you create a new profile or overwrite the one currently loaded. "
             "Set a default profile in Settings to apply it when starting new artwork.",
@@ -3974,7 +4026,10 @@ class StudioEditorDialog(AsyncDialog):
         self.request_preview()
 
     def _on_preferences_changed(self, preferences):
-        old_appearance = self.preferences.appearance
+        if self.preferences.appearance != preferences.appearance:
+            # Shown once Settings has closed; a reset or restore restarts
+            # Kobee Studio, which applies the appearance by itself.
+            self._appearance_notice_due = True
         self.preferences = preferences
         # Keep the current window on its original palette until it is reopened.
         # Painted controls consult the global preference on every repaint.
@@ -3995,13 +4050,6 @@ class StudioEditorDialog(AsyncDialog):
             finally:
                 self._loading = False
             self.request_preview()
-        if old_appearance != preferences.appearance:
-            wx.MessageBox(
-                "The appearance preference was saved and will be applied the next time Kobee Studio opens.",
-                "Kobee Studio Appearance",
-                wx.OK | wx.ICON_INFORMATION,
-                self,
-            )
 
     def _refresh_symbol_catalog(self):
         self.symbol_catalog = symbol_catalog_for_context(
@@ -4053,17 +4101,17 @@ class StudioEditorDialog(AsyncDialog):
             eligible, skipped = service.eligible(scope)
         except Exception as error:
             traceback.print_exc()
-            wx.MessageBox(str(error), "Board cleanup failed", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Board cleanup failed", wx.OK | wx.ICON_ERROR, self)
             return
         if not eligible:
-            wx.MessageBox("No eligible footprints were found.", "Board cleanup", wx.OK | wx.ICON_INFORMATION, self); return
-        description = "designators" if operation == "designators" else "silkscreen graphics and free text on both sides"
-        if wx.MessageBox("Remove {} from {} footprint(s)?\n\n{} locked or generated footprint(s) will be skipped.".format(description, len(eligible), skipped), "Confirm board cleanup", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
+            message_box("No eligible footprints were found.", "Board cleanup", wx.OK | wx.ICON_INFORMATION, self); return
+        description = "designators" if operation == "designators" else "silkscreen graphics and text, including KiCad's reference and value text, on both sides"
+        if message_box("Remove {} from {} footprint(s)?\n\n{} locked or generated footprint(s) will be skipped.".format(description, len(eligible), skipped), "Confirm board cleanup", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
         try:
             result = service.remove_designators(scope) if operation == "designators" else service.remove_silkscreen(scope)
-            wx.MessageBox("Updated {} footprint(s); skipped {}. Removed {} linked/item object(s).".format(result.affected, result.skipped, result.removed_items), "Board cleanup complete", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Updated {} footprint(s); skipped {}. Removed {} linked/item object(s).".format(result.affected, result.skipped, result.removed_items), "Board cleanup complete", wx.OK | wx.ICON_INFORMATION, self)
         except Exception as error:
-            traceback.print_exc(); wx.MessageBox(str(error), "Board cleanup failed", wx.OK | wx.ICON_ERROR, self)
+            traceback.print_exc(); message_box(str(error), "Board cleanup failed", wx.OK | wx.ICON_ERROR, self)
 
     def _on_graphic_transform(self, operation, first, second):
         page = self.page_by_tool.get("Imported Graphic")
@@ -4198,7 +4246,7 @@ class StudioEditorDialog(AsyncDialog):
             self.preview.set_artwork((), (), (), FRONT_SILKSCREEN)
             self._set_preview_message("")
             if show_message:
-                wx.MessageBox(page.designator_status.text, "Designators", wx.OK | wx.ICON_INFORMATION, self)
+                message_box(page.designator_status.text, "Designators", wx.OK | wx.ICON_INFORMATION, self)
             return ()
         if unchanged:
             self._set_designator_apply_enabled(True)
@@ -4260,7 +4308,7 @@ class StudioEditorDialog(AsyncDialog):
         self.page_by_tool["Project Data"].reload(self.project_data, self.project_data_catalog)
 
     def resolve_project_data_conflict(self, parent):
-        if wx.MessageBox(
+        if message_box(
             "kobee-project.json changed, was deleted, or was replaced outside Kobee. Reload it now? Unsaved edits in this window will be discarded.",
             "Project Data changed", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, parent,
         ) != wx.YES:
@@ -4293,10 +4341,10 @@ class StudioEditorDialog(AsyncDialog):
     def sync_project_data(self, create_checkpoint=False):
         """Merge only Kobee-owned names into KiCad's project text variables."""
         if self.project_data_store is None:
-            wx.MessageBox("Save the active board as a KiCad project first.", "Project Data", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Save the active board as a KiCad project first.", "Project Data", wx.OK | wx.ICON_INFORMATION, self)
             return
         if self.editor_session is None:
-            wx.MessageBox(
+            message_box(
                 "Project Data sync requires the KiCad IPC plugin so Kobee can safely update the active project.",
                 "KiCad IPC required", wx.OK | wx.ICON_INFORMATION, self,
             )
@@ -4306,7 +4354,7 @@ class StudioEditorDialog(AsyncDialog):
             page = self.page_by_tool["Project Data"]
             draft = page.collect()
             if create_checkpoint and not str(draft.revision_draft.get("default_change_summary", "")).strip():
-                if wx.MessageBox(
+                if message_box(
                     "This checkpoint has no change summary. Create it anyway?",
                     "Missing change summary", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self,
                 ) != wx.YES:
@@ -4328,7 +4376,7 @@ class StudioEditorDialog(AsyncDialog):
                 kicad_variables_applied = True
             except Exception as error:
                 page.reload(project_data, self.project_data_catalog)
-                wx.MessageBox(
+                message_box(
                     "Project Data was saved, but KiCad variables were not updated. Retry Sync to KiCad after resolving the issue.\n\n{}".format(error),
                     "KiCad sync pending", wx.OK | wx.ICON_WARNING, self,
                 )
@@ -4340,16 +4388,16 @@ class StudioEditorDialog(AsyncDialog):
                 self.prepare_variables()
             page.reload(project_data, self.project_data_catalog)
             message = "Created revision checkpoint and synced {} KiCad variable(s)." if create_checkpoint else "Synced {} KiCad variable(s)."
-            wx.MessageBox(message.format(len(generated)), "Project Data", wx.OK | wx.ICON_INFORMATION, self)
+            message_box(message.format(len(generated)), "Project Data", wx.OK | wx.ICON_INFORMATION, self)
         except ProjectDataConflictError:
             if kicad_variables_applied:
-                wx.MessageBox(
+                message_box(
                     "KiCad variables were updated, but kobee-project.json changed before Kobee could mark the sync complete. Reload it, then retry Sync to KiCad to reconcile the record.",
                     "Project Data sync needs review", wx.OK | wx.ICON_WARNING, self,
                 )
             self.resolve_project_data_conflict(self)
         except (AttributeError, OSError, TypeError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not sync Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not sync Project Data", wx.OK | wx.ICON_ERROR, self)
 
     def prepare_variables(self):
         page = self.page_by_tool.get("Variables")
@@ -4488,11 +4536,11 @@ class StudioEditorDialog(AsyncDialog):
             return
         self.request_preview(immediate=True)
         if self.error or self.artwork is None:
-            wx.MessageBox(self.error or "The designator preview could not be generated.", "Could not add designators", wx.OK | wx.ICON_ERROR, self)
+            message_box(self.error or "The designator preview could not be generated.", "Could not add designators", wx.OK | wx.ICON_ERROR, self)
             return
         settings = mode_defaults("Label"); settings.update(DEFAULT_LABEL_DIMENSIONS)
         settings.update(self.page_by_tool["Designators"].settings())
-        if wx.MessageBox("Create or update styled designators for {} footprint(s)?\n\nThe native reference fields will be hidden after successful placement.".format(len(footprints)), "Confirm designator creation", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES: return
+        if message_box("Create or update styled designators for {} footprint(s)?\n\nThe native reference fields will be hidden after successful placement.".format(len(footprints)), "Confirm designator creation", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES: return
         try:
             existing = {}
             for generated in self.editor_session.board.get_footprints():
@@ -4510,12 +4558,12 @@ class StudioEditorDialog(AsyncDialog):
                 except Exception as error:
                     failures.append("{}: {}".format(getattr(source.reference_field.text,"value","Unknown"), error))
             if failures:
-                wx.MessageBox("No board changes were made because these designators could not be generated:\n\n{}".format("\n".join(failures)), "Could not add designators", wx.OK | wx.ICON_ERROR, self)
+                message_box("No board changes were made because these designators could not be generated:\n\n{}".format("\n".join(failures)), "Could not add designators", wx.OK | wx.ICON_ERROR, self)
                 return
             created, updated = IpcArtworkPlacement(self.editor_session).place_designators(records)
-            wx.MessageBox("Created {} and updated {} designator label(s); skipped {} footprint(s).".format(created, updated, skipped), "Designators complete", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Created {} and updated {} designator label(s); skipped {} footprint(s).".format(created, updated, skipped), "Designators complete", wx.OK | wx.ICON_INFORMATION, self)
         except Exception as error:
-            traceback.print_exc(); wx.MessageBox(str(error), "Could not add designators", wx.OK | wx.ICON_ERROR, self)
+            traceback.print_exc(); message_box(str(error), "Could not add designators", wx.OK | wx.ICON_ERROR, self)
 
     def _select_family(self, family):
         if self._loading:
@@ -4584,7 +4632,7 @@ class StudioEditorDialog(AsyncDialog):
         self.footer_shortcut.SetLabel({
             "Designators": "Ctrl/Shift + Enter applies designators",
             "Cleanup": "Each cleanup is one step you can undo in KiCad",
-        }.get(tool, "Ctrl/Shift + Enter places artwork"))
+        }.get(tool, "Ctrl + Enter places artwork"))
         self.update_project_actions()
         self.Layout()
         # Clear what a hidden preview leaves in the margin beside the page.
@@ -4722,7 +4770,7 @@ class StudioEditorDialog(AsyncDialog):
         if not layers:
             self.layer_toggles[FRONT_SILKSCREEN].SetValue(True)
             layers = (FRONT_SILKSCREEN,)
-            wx.MessageBox("At least one target layer is required.", "Target layers", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("At least one target layer is required.", "Target layers", wx.OK | wx.ICON_INFORMATION, self)
         self._set_output_layers(layers, preview_layer=self.output_layer)
         if not self._loading:
             self.request_preview()
@@ -4764,7 +4812,7 @@ class StudioEditorDialog(AsyncDialog):
         if not metadata: return
         if metadata.get("source") != "google" or not metadata.get("family"):
             return
-        if wx.MessageBox("This artwork uses the missing Google Font face “{}”. Redownload it now?".format(metadata.get("family", metadata.get("renderer_name", "Unknown"))), "Missing font", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES: return
+        if message_box("This artwork uses the missing Google Font face “{}”. Redownload it now?".format(metadata.get("family", metadata.get("renderer_name", "Unknown"))), "Missing font", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES: return
         tool = self._tool
         expected_renderer = self.active_page._selected_font_renderer(self.active_page.controls["FontComboBox"])
         def worker():
@@ -4777,7 +4825,7 @@ class StudioEditorDialog(AsyncDialog):
         if not self.accepts_background_results():
             return
         if error is not None:
-            wx.MessageBox(str(error), "Could not redownload font", wx.OK | wx.ICON_ERROR, self); return
+            message_box(str(error), "Could not redownload font", wx.OK | wx.ICON_ERROR, self); return
         self.buzzard.register_font(face.renderer_name, face.path)
         target_tool = tool or self._tool
         page = self.page_by_tool.get(target_tool)
@@ -4831,7 +4879,7 @@ class StudioEditorDialog(AsyncDialog):
         try:
             self.preferences_store.save(preferences)
         except (OSError, TypeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save favourite fonts", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save favourite fonts", wx.OK | wx.ICON_ERROR, self)
             return
         self.preferences = preferences
         for page in self.page_by_tool.values():
@@ -4848,13 +4896,36 @@ class StudioEditorDialog(AsyncDialog):
             self.request_preview(immediate=self._tool == "Variables")
         event.Skip()
 
-    def request_preview(self, immediate=False):
+    def _long_text_length(self):
+        """Return the text length when drawing it would stop the window for long."""
+        controls = getattr(self.active_page, "controls", {})
+        if "MachineCodeShowContentCheckbox" in controls:
+            return 0  # drawn as squares, and limited by the code itself
+        field = controls.get("VariableTemplateText") or controls.get("MultiLineText")
+        length = len(field.GetValue()) if field is not None else 0
+        return length if length > LONG_TEXT_LENGTH else 0
+
+    def _pause_preview(self, length):
+        self._pending_preview = False
+        self._preview_fingerprint = None
+        self.error = None
+        self._show_empty_preview(
+            "The preview is paused because this text has {:,} characters. "
+            "Placing it still works, but drawing it can take a minute or more.".format(length)
+        )
+        self.place_button.Enable()
+        self.place_button.Refresh(False)
+
+    def request_preview(self, immediate=False, placing=False):
         if not self.accepts_background_results() or self._loading:
             return
         self._timer.Stop()
         if isinstance(self.active_page, ToolPage):
             self.active_page.refresh_summaries()
-        if immediate:
+        length = 0 if placing else self._long_text_length()
+        if length:
+            self._pause_preview(length)
+        elif immediate:
             self._pending_preview = False
             self._regenerate_preview()
         else:
@@ -5230,7 +5301,7 @@ class StudioEditorDialog(AsyncDialog):
             self.sync_project_data(False)
             return
         if self._tool == "Variables" and self.editor_session is None:
-            wx.MessageBox(
+            message_box(
                 "Variable labels must be placed from KiCad 10 using the IPC plugin. "
                 "Kobee uses the active project's current values to render the label.",
                 "KiCad IPC required",
@@ -5238,9 +5309,10 @@ class StudioEditorDialog(AsyncDialog):
                 self,
             )
             return
-        self.request_preview(immediate=True)
+        with wx.BusyCursor():
+            self.request_preview(immediate=True, placing=True)
         if self.error or self.artwork is None:
-            wx.MessageBox(self.error or "Enter valid artwork before placing it.", "Kobee Studio", wx.OK | wx.ICON_ERROR, self)
+            message_box(self.error or "Enter valid artwork before placing it.", "Kobee Studio", wx.OK | wx.ICON_ERROR, self)
             return
         self.place_button.Disable()
         try:
@@ -5248,7 +5320,7 @@ class StudioEditorDialog(AsyncDialog):
         except Exception as error:
             traceback.print_exc()
             self.place_button.Enable()
-            wx.MessageBox(str(error), "Kobee Studio could not place artwork", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Kobee Studio could not place artwork", wx.OK | wx.ICON_ERROR, self)
 
 
 # Keep the entry-point import concise while the retained editor remains

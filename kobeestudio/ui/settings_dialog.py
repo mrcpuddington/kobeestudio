@@ -11,7 +11,7 @@ import threading
 import wx
 
 from ..core.app_preferences import AppPreferences, AppPreferencesStore
-from ..core.measurement_units import MeasurementUnit
+from ..core.measurement_units import MeasurementUnit, from_millimetres, to_millimetres
 from ..core.quick_labels import QuickLabelStore
 from ..core.settings_profiles import SettingsProfileStore
 from ..core.svg_symbols import SvgAssetStore, render_svg
@@ -29,14 +29,17 @@ from ..core.raster_trace import RasterTraceSettings, trace_png_file
 from ..version import __version__
 from .theme import apply_native_theme, design_colours, ui_font
 from .async_dialog import AsyncDialog
+from .dialogs import TextPrompt, TickPrompt, message_box
 from .themed_controls import (
     FieldFlow,
     FieldFocusScroll,
+    Hairline,
     KobeeTab,
     SurfacePanel,
     ThemedActionButton,
     ThemedCheckBox,
     ThemedChoice,
+    ThemedComboField,
     ThemedListBox,
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
@@ -78,6 +81,12 @@ class FontPreviewPanel(wx.Panel):
         self._message = "Select a font family to preview it"
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
+
+    def AcceptsFocus(self):
+        return False  # only a picture, so Tab skips it
+
+    def AcceptsFocusFromKeyboard(self):
+        return False
 
     def set_message(self, message):
         self._filled = (); self._strokes = (); self._message = str(message)
@@ -215,7 +224,7 @@ class SymbolUploadDetailsDialog(wx.Dialog):
         self.name_ctrl = ThemedTextField(self, value=name)
         self.name_ctrl.Enable(not existing_family)
         grid.add_field(_labelled(self, "Display name"), self.name_ctrl, wide=True)
-        self.category_ctrl = wx.ComboBox(self, value=category, choices=SYMBOL_CATEGORIES, style=wx.CB_DROPDOWN)
+        self.category_ctrl = ThemedComboField(self, value=category, choices=SYMBOL_CATEGORIES)
         self.category_ctrl.Enable(not existing_family)
         grid.add_field(_labelled(self, "Category"), self.category_ctrl)
         self.variant_ctrl = ThemedChoice(self, choices=SYMBOL_VARIANTS)
@@ -269,7 +278,9 @@ class QuickLabelDetailsDialog(wx.Dialog):
 
 
 class ComponentPresetDetailsDialog(wx.Dialog):
-    def __init__(self, parent, preset=None):
+    """Create or edit a preset in ``unit``; the values returned are always millimetres."""
+
+    def __init__(self, parent, preset=None, unit=MeasurementUnit.MILLIMETRES):
         super().__init__(parent, title="Edit component preset" if preset else "Add component preset")
         root = wx.BoxSizer(wx.VERTICAL)
         grid = FieldFlow()
@@ -281,13 +292,26 @@ class ComponentPresetDetailsDialog(wx.Dialog):
             "radius": preset.cutout_radius_mm if preset else 0.2,
         }
         self.name = ThemedTextField(self, value=values["name"])
-        self.width = ThemedSpinCtrlDouble(self, min=0.1, max=1000, initial=values["width"], inc=0.1)
-        self.height = ThemedSpinCtrlDouble(self, min=0.1, max=1000, initial=values["height"], inc=0.1)
+        self._unit = unit
+        self._initial = {}
+
+        def size(key, minimum, increment):
+            shown = from_millimetres(values[key], unit)
+            control = ThemedSpinCtrlDouble(
+                self, min=from_millimetres(minimum, unit), max=from_millimetres(1000, unit),
+                initial=shown, inc=increment if unit is MeasurementUnit.MILLIMETRES else 1,
+            )
+            # An untouched field keeps its exact size instead of a rounded one.
+            self._initial[control] = (control.GetValue(), values[key])
+            return control
+
+        self.width = size("width", 0.1, 0.1)
+        self.height = size("height", 0.1, 0.1)
         self.shape = ThemedChoice(self, choices=("Rectangle", "Rounded rectangle", "Pill", "Tactile switch"))
         shape_id = preset.cutout_shape if preset else "rounded_rectangle"
         self.shape.SetStringSelection({"rectangle":"Rectangle", "rounded_rectangle":"Rounded rectangle", "pill":"Pill", "tactile_switch":"Tactile switch"}[shape_id])
-        self.radius = ThemedSpinCtrlDouble(self, min=0, max=1000, initial=values["radius"], inc=0.05)
-        for label, control in (("Name", self.name), ("Width (mm)", self.width), ("Height (mm)", self.height), ("Cutout", self.shape), ("Radius (mm)", self.radius)):
+        self.radius = size("radius", 0, 0.05)
+        for label, control in (("Name", self.name), ("Width ({})".format(unit.value), self.width), ("Height ({})".format(unit.value), self.height), ("Cutout", self.shape), ("Radius ({})".format(unit.value), self.radius)):
             grid.add_field(_labelled(self, label), control, wide=label == "Name")
         root.SetMinSize(wx.Size(440, -1))
         _finish_form(self, root, "Save")
@@ -295,7 +319,14 @@ class ComponentPresetDetailsDialog(wx.Dialog):
 
     def values(self):
         shape = {"Rectangle":"rectangle", "Rounded rectangle":"rounded_rectangle", "Pill":"pill", "Tactile switch":"tactile_switch"}[self.shape.GetStringSelection()]
-        return self.name.GetValue(), self.width.GetValue(), self.height.GetValue(), shape, self.radius.GetValue()
+        return (
+            self.name.GetValue(), self._millimetres(self.width), self._millimetres(self.height), shape,
+            self._millimetres(self.radius),
+        )
+
+    def _millimetres(self, control):
+        shown, original = self._initial[control]
+        return original if control.GetValue() == shown else to_millimetres(control.GetValue(), self._unit)
 
 
 class PngTraceDialog(AsyncDialog):
@@ -636,10 +667,7 @@ class SettingsDialog(AsyncDialog):
 
     @staticmethod
     def _line(parent):
-        line = wx.Panel(parent, size=wx.Size(1, 1))
-        line.SetMinSize(wx.Size(1, 1))
-        line.SetBackgroundColour(design_colours(wx)["line"])
-        return line
+        return Hairline(parent)
 
     def _build_general_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
@@ -666,6 +694,7 @@ class SettingsDialog(AsyncDialog):
         self.unit_choice.SetStringSelection(
             "Mils (mil)" if preferences.measurement_unit is MeasurementUnit.MILS else "Millimetres (mm)"
         )
+        self.unit_choice.Bind(wx.EVT_CHOICE, lambda event: self._refresh_components())
         grid.add_field(_labelled(self.general_page, "Measurement display"), self.unit_choice)
 
     def _build_profile_page(self):
@@ -682,7 +711,7 @@ class SettingsDialog(AsyncDialog):
 
         self.profile_list = ThemedListBox(self.profile_page)
         root.Add(self.profile_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for label, handler in (
             ("Set default", self._set_default_profile),
             ("Clear default", self._clear_default_profile),
@@ -731,20 +760,20 @@ class SettingsDialog(AsyncDialog):
             self.profile_store.set_default(profile.module, profile.profile_id)
             self._refresh_profiles(profile.profile_id)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not set default", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not set default", wx.OK | wx.ICON_ERROR, self)
 
     def _clear_default_profile(self, event):
         try:
             self.profile_store.set_default(self._profile_module(), None)
             self._refresh_profiles()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not clear default", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not clear default", wx.OK | wx.ICON_ERROR, self)
 
     def _delete_profile(self, event):
         profile = self._selected_profile()
         if profile is None:
             return
-        answer = wx.MessageBox(
+        answer = message_box(
             "Delete the profile “{}”?".format(profile.name),
             "Delete profile",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -756,7 +785,7 @@ class SettingsDialog(AsyncDialog):
             self.profile_store.delete(profile.module, profile.profile_id)
             self._refresh_profiles()
         except (OSError, ValueError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not delete profile", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete profile", wx.OK | wx.ICON_ERROR, self)
 
     def _build_fonts_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
@@ -803,7 +832,7 @@ class SettingsDialog(AsyncDialog):
         self.available_action_button.Enable(False)
         available_box.Add(self.available_action_button, 0)
         columns.Add(available_box, 1, wx.EXPAND | wx.RIGHT, 0)
-        columns.AddSpacer(PAGE_MARGIN)
+        columns.Add(PAGE_MARGIN, PAGE_MARGIN)  # also between the lists when stacked
 
         active_box = wx.BoxSizer(wx.VERTICAL)
         active_box.Add(self._section(page, "Activated Kobee fonts"), 0, wx.BOTTOM, 10)
@@ -1178,7 +1207,7 @@ class SettingsDialog(AsyncDialog):
     def _activate_selected_font(self, event=None):
         selected = self._selected_available_font()
         if selected is None:
-            wx.MessageBox("Select a font from the left column first.", "Choose a font", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Select a font from the left column first.", "Choose a font", wx.OK | wx.ICON_INFORMATION, self)
             return
         if not self._using_google_fonts():
             self._enabled_system_font_names.add(str(selected))
@@ -1237,7 +1266,7 @@ class SettingsDialog(AsyncDialog):
     def _install_font_faces(self, event):
         selection = self.available_font_list.GetSelection()
         if not 0 <= selection < len(self._visible_font_catalog):
-            wx.MessageBox(
+            message_box(
                 "Select a Google Font family from the Available families list first.",
                 "Choose a font family", wx.OK | wx.ICON_INFORMATION, self,
             )
@@ -1245,7 +1274,7 @@ class SettingsDialog(AsyncDialog):
         family = self._visible_font_catalog[selection]
         face_keys = self._font_face_keys(family)
         choices = tuple(self._font_face_label(key) for key in face_keys)
-        chooser = wx.MultiChoiceDialog(self, "Choose one or more faces to install", str(family.get("family", "Google Font")), choices)
+        chooser = TickPrompt(self, "Choose one or more faces to install", str(family.get("family", "Google Font")), choices)
         if len(choices) == 1:
             chooser.SetSelections([0])
         try:
@@ -1253,7 +1282,7 @@ class SettingsDialog(AsyncDialog):
                 return
             if not chooser.GetSelections():
                 self.font_status.SetLabel("No faces selected; nothing was downloaded.")
-                wx.MessageBox(
+                message_box(
                     "No faces were ticked, so nothing was installed.",
                     "Install font", wx.OK | wx.ICON_INFORMATION, self,
                 )
@@ -1280,12 +1309,12 @@ class SettingsDialog(AsyncDialog):
         )
         self.font_status.SetLabel(message)
         if failures:
-            wx.MessageBox(
+            message_box(
                 "Some selected Google Font faces could not be installed.\n\n{}".format("\n".join(failures)),
                 "Font download issue", wx.OK | wx.ICON_WARNING, self,
             )
         elif installed:
-            wx.MessageBox(
+            message_box(
                 "Installed {} face(s). They are now available in Kobee's typeface pickers.".format(len(installed)),
                 "Google Fonts", wx.OK | wx.ICON_INFORMATION, self,
             )
@@ -1312,7 +1341,7 @@ class SettingsDialog(AsyncDialog):
             self.font_status.SetLabel("{} was removed from Kobee's activated system fonts.".format(item["renderer"]))
             return
         face = item["face"]
-        if wx.MessageBox(
+        if message_box(
             "Remove downloaded Google Font “{}” from Kobee?".format(face.display_name),
             "Remove downloaded font", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self,
         ) != wx.YES:
@@ -1324,7 +1353,7 @@ class SettingsDialog(AsyncDialog):
             self._refresh_activated_fonts()
             self.font_status.SetLabel("Removed {} from Kobee.".format(face.display_name))
         except (OSError, LookupError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not remove font", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not remove font", wx.OK | wx.ICON_ERROR, self)
 
     def _build_components_page(self):
         root = wx.BoxSizer(wx.VERTICAL); self.components_page.SetSizer(root)
@@ -1337,30 +1366,40 @@ class SettingsDialog(AsyncDialog):
         fields = FieldFlow(); fields.add_field(_labelled(self.components_page, "Scope"), self.component_scope, wide=True)
         root.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN); root.AddSpacer(13)
         self.component_list = ThemedListBox(self.components_page); root.Add(self.component_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for title, handler in (("Add preset…", self._add_component), ("Edit selected…", self._edit_component), ("Delete selected", self._delete_component)):
             actions.Add(ThemedActionButton(self.components_page, title, handler), 0, wx.RIGHT, 6)
         root.Add(actions, 0, wx.ALL, PAGE_MARGIN); self._refresh_components()
+
+    def _measurement_unit(self):
+        """The unit chosen on the General page, also before it is saved."""
+        return MeasurementUnit.MILS if self.unit_choice.GetStringSelection() == "Mils (mil)" else MeasurementUnit.MILLIMETRES
 
     def _component_store(self):
         return self.project_component_store if self.component_scope.GetStringSelection() == "This project" and self.project_component_store is not None else self.global_component_store
 
     def _refresh_components(self):
         self._components = self._component_store().list()
+        unit = self._measurement_unit()
         self.component_list.Set(
             tuple(item.name for item in self._components),
-            tuple("{:.2f} × {:.2f} mm".format(item.width_mm, item.height_mm) for item in self._components),
+            tuple(
+                "{:.{digits}f} × {:.{digits}f} {}".format(
+                    from_millimetres(item.width_mm, unit), from_millimetres(item.height_mm, unit), unit.value,
+                    digits=2 if unit is MeasurementUnit.MILLIMETRES else 1,
+                ) for item in self._components
+            ),
         )
 
     def _component_dialog(self, preset=None):
-        dialog = ComponentPresetDetailsDialog(self, preset)
+        dialog = ComponentPresetDetailsDialog(self, preset, self._measurement_unit())
         try:
             if dialog.ShowModal() != wx.ID_OK: return
             saved = self._component_store().save(*dialog.values(), preset_id=preset.preset_id if preset else None)
             self.restart_editor = True; self._refresh_components()
             for index, item in enumerate(self._components):
                 if item.preset_id == saved.preset_id: self.component_list.SetSelection(index)
-        except (OSError, ValueError) as error: wx.MessageBox(str(error), "Could not save component preset", wx.OK | wx.ICON_ERROR, self)
+        except (OSError, ValueError) as error: message_box(str(error), "Could not save component preset", wx.OK | wx.ICON_ERROR, self)
         finally: dialog.Destroy()
 
     def _add_component(self, event=None): self._component_dialog()
@@ -1371,9 +1410,9 @@ class SettingsDialog(AsyncDialog):
         index = self.component_list.GetSelection()
         if not 0 <= index < len(self._components): return
         item = self._components[index]
-        if wx.MessageBox("Delete component preset “{}”?".format(item.name), "Delete preset", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
+        if message_box("Delete component preset “{}”?".format(item.name), "Delete preset", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
         try: self._component_store().delete(item.preset_id); self.restart_editor = True; self._refresh_components()
-        except (OSError, LookupError, ValueError) as error: wx.MessageBox(str(error), "Could not delete preset", wx.OK | wx.ICON_ERROR, self)
+        except (OSError, LookupError, ValueError) as error: message_box(str(error), "Could not delete preset", wx.OK | wx.ICON_ERROR, self)
 
     def _build_upload_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
@@ -1410,7 +1449,7 @@ class SettingsDialog(AsyncDialog):
         preview_box.Add(self.asset_preview_status, 0, wx.EXPAND | wx.TOP, 8)
         asset_body.Add(preview_box, 0, wx.EXPAND)
         root.Add(asset_body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         upload = ThemedActionButton(self.upload_page, "Upload SVG…", lambda: self._upload_svg(None))
         self.upload_png_button = ThemedActionButton(self.upload_page, "Convert PNG…", lambda: self._upload_png(None))
         self.edit_png_button = ThemedActionButton(self.upload_page, "Edit PNG trace…", lambda: self._edit_png_trace(None))
@@ -1447,7 +1486,7 @@ class SettingsDialog(AsyncDialog):
         root.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN); root.AddSpacer(13)
         self.quick_label_list = ThemedListBox(self.quick_labels_page)
         root.Add(self.quick_label_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for title, handler in (("Add quick label…", self._add_quick_label), ("Edit selected…", self._edit_quick_label), ("Delete selected", self._delete_quick_label)):
             button = ThemedActionButton(self.quick_labels_page, title, lambda handler=handler: handler(None))
             actions.Add(button, 0, wx.RIGHT, 6)
@@ -1484,7 +1523,7 @@ class SettingsDialog(AsyncDialog):
             saved = self._label_store().save(text, category, symbol_id, variant, label.preset_id if label else None)
             self._refresh_quick_labels(saved.preset_id)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save quick label", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save quick label", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
@@ -1500,13 +1539,13 @@ class SettingsDialog(AsyncDialog):
         label = self._selected_quick_label()
         if label is None:
             return
-        if wx.MessageBox("Delete quick label “{}”?".format(label.text), "Delete quick label", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Delete quick label “{}”?".format(label.text), "Delete quick label", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         try:
             self._label_store().delete(label.preset_id)
             self._refresh_quick_labels()
         except (OSError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not delete quick label", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete quick label", wx.OK | wx.ICON_ERROR, self)
 
     def _visibility_entries(self):
         if self._visibility_kind == "Symbols":
@@ -1572,7 +1611,7 @@ class SettingsDialog(AsyncDialog):
         root.Add(info, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         note = self.library_backup_page.note("Create a data backup to move your complete setup to another machine. Restoring a backup replaces the current Kobee Studio data after confirmation, so it is an exact restore rather than a merge. Project-local kobee-project.json files stay beside their KiCad projects and should be committed with those projects.")
         root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         export = ThemedActionButton(self.library_backup_page, "Create data backup…", lambda: self._export_library(None))
         imported = ThemedActionButton(self.library_backup_page, "Restore data backup…", lambda: self._import_library(None))
         actions.Add(export, 0, wx.RIGHT, 6)
@@ -1604,7 +1643,7 @@ class SettingsDialog(AsyncDialog):
         visibility_tabs.Add(self.visibility_symbol_button, 0)
         visibility_tabs.Add(self.visibility_label_button, 0)
         visibility_root.Add(visibility_tabs, 0, wx.BOTTOM, 12)
-        visibility_actions = wx.WrapSizer(wx.HORIZONTAL)
+        visibility_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         self.hide_visibility_button = ThemedActionButton(self.library_visibility_page, "Hide selected", lambda: self._set_visibility(False))
         self.show_visibility_button = ThemedActionButton(self.library_visibility_page, "Show selected", lambda: self._set_visibility(True))
         visibility_actions.Add(self.hide_visibility_button, 0, wx.RIGHT, 6)
@@ -1622,7 +1661,7 @@ class SettingsDialog(AsyncDialog):
         health_root.AddSpacer(8)
         health_note = self.library_health_page.note("Kobee ignores malformed or untrusted local records rather than overwriting them. Scan to see those files, then make a non-destructive recovery copy before repairing or removing anything manually.")
         health_root.Add(health_note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
-        health_actions = wx.WrapSizer(wx.HORIZONTAL)
+        health_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         health_actions.Add(ThemedActionButton(self.library_health_page, "Scan now", lambda: self._refresh_data_health()), 0, wx.RIGHT, 6)
         self.backup_health_button = ThemedActionButton(self.library_health_page, "Back up listed files", lambda: self._backup_data_health())
         health_actions.Add(self.backup_health_button, 0)
@@ -1639,25 +1678,30 @@ class SettingsDialog(AsyncDialog):
         info_root.AddSpacer(8)
         build = self.info_page.note("Version {}".format(__version__))
         info_root.Add(build, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
-        help_text = self.info_page.note("Help and guides\nhttps://kobee.com.au/tutorials/kobee-studio-docs\n\nReport an issue or contribute\nhttps://github.com/mrcpuddington/kobeestudio")
+        help_text = self.info_page.note("Both pages open in your web browser.")
         info_root.Add(help_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        for label, address in (
+            ("Help and guides…", "https://kobee.com.au/tutorials/kobee-studio-docs"),
+            ("Report an issue or contribute…", "https://github.com/mrcpuddington/kobeestudio"),
+        ):
+            button = ThemedActionButton(self.info_page, label, lambda url=address: wx.LaunchDefaultBrowser(url))
+            info_root.Add(button, 0, wx.LEFT, PAGE_MARGIN)
+            info_root.AddSpacer(6)
+            info_root.Add(self.info_page.note(address), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+            info_root.AddSpacer(16)
 
     def _export_library(self, event):
         if self._preferences_from_controls() != self._saved_preferences:
-            choice = wx.MessageDialog(
-                self,
+            result = message_box(
                 "You have unsaved application settings. Save them before creating the backup?",
                 "Include unsaved settings",
                 wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
+                self,
+                labels=("Save and back up", "Back up saved data"),
             )
-            try:
-                choice.SetYesNoLabels("Save and back up", "Back up saved data")
-                result = choice.ShowModal()
-            finally:
-                choice.Destroy()
-            if result == wx.ID_CANCEL:
+            if result == wx.CANCEL:
                 return
-            if result == wx.ID_YES and not self._save_preferences():
+            if result == wx.YES and not self._save_preferences():
                 return
         dialog = wx.FileDialog(
             self,
@@ -1670,9 +1714,9 @@ class SettingsDialog(AsyncDialog):
             if dialog.ShowModal() != wx.ID_OK:
                 return
             count = export_library(self.preferences_store.root, Path(dialog.GetPath()))
-            wx.MessageBox("Created a backup with {} data file(s).".format(count), "Data backup created", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Created a backup with {} data file(s).".format(count), "Data backup created", wx.OK | wx.ICON_INFORMATION, self)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            wx.MessageBox(str(error), "Could not create data backup", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not create data backup", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
@@ -1681,7 +1725,7 @@ class SettingsDialog(AsyncDialog):
         try:
             if dialog.ShowModal() != wx.ID_OK:
                 return
-            if wx.MessageBox(
+            if message_box(
                 "Restore this backup? It replaces your current Kobee Studio data, including fonts, preferences, custom SVGs, component presets, quick labels, variable templates, reusable Project Data fields, profiles, and hidden-item choices. This cannot be undone.",
                 "Replace Kobee Studio data",
                 wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -1690,22 +1734,22 @@ class SettingsDialog(AsyncDialog):
                 return
             count = restore_library(Path(dialog.GetPath()), self.preferences_store.root)
             self.restart_editor = True
-            wx.MessageBox("Restored {} data file(s). Kobee Studio will now restart to load the restored data.".format(count), "Data restored", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Restored {} data file(s). Kobee Studio will now restart to load the restored data.".format(count), "Data restored", wx.OK | wx.ICON_INFORMATION, self)
             self.EndModal(wx.ID_OK)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            wx.MessageBox(str(error), "Could not restore data backup", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not restore data backup", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _reset_library(self, event):
-        if wx.MessageBox(
+        if message_box(
             "This removes all installed fonts, custom SVGs, component presets, quick labels, variable templates, reusable Project Data fields, profiles, display preferences, recovery copies, and hidden-item choices. Bundled defaults remain. Continue?",
             "Reset Kobee Studio data",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
             self,
         ) != wx.YES:
             return
-        confirm = wx.TextEntryDialog(
+        confirm = TextPrompt(
             self,
             "Type RESET to permanently remove your custom Kobee Studio data.",
             "Confirm reset to shipped defaults",
@@ -1718,10 +1762,10 @@ class SettingsDialog(AsyncDialog):
             self.preferences_store.save(preferences)
             self.preferences_changed(preferences)
             self.restart_editor = True
-            wx.MessageBox("Kobee Studio data has been reset to shipped defaults. Kobee Studio will now restart.", "Data reset", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Kobee Studio data has been reset to shipped defaults. Kobee Studio will now restart.", "Data reset", wx.OK | wx.ICON_INFORMATION, self)
             self.EndModal(wx.ID_OK)
         except OSError as error:
-            wx.MessageBox(str(error), "Could not reset Kobee Studio data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not reset Kobee Studio data", wx.OK | wx.ICON_ERROR, self)
         finally:
             confirm.Destroy()
 
@@ -1748,12 +1792,12 @@ class SettingsDialog(AsyncDialog):
             return
         try:
             destination = backup_data_issues(self.preferences_store.root, self._data_health_issues)
-            wx.MessageBox(
+            message_box(
                 "Copied the regular files that could be read to:\n{}\n\nOriginals were not changed. You can now inspect, repair, or remove them manually.".format(destination),
                 "Recovery copies created", wx.OK | wx.ICON_INFORMATION, self,
             )
         except OSError as error:
-            wx.MessageBox(str(error), "Could not create recovery copies", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not create recovery copies", wx.OK | wx.ICON_ERROR, self)
 
     def _asset_store(self) -> SvgAssetStore:
         if self.scope_choice.GetStringSelection() == "This project" and self.project_asset_store is not None:
@@ -1856,18 +1900,18 @@ class SettingsDialog(AsyncDialog):
                 self._asset_store().upload(source, "symbols", name, category=category, variant=variant)
                 self._refresh_uploads()
             except (OSError, ValueError) as error:
-                wx.MessageBox(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
+                message_box(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
             finally:
                 details.Destroy()
             return
-        name_prompt = wx.TextEntryDialog(self, "Display name", "Upload SVG", source.stem.replace("_", " ").title())
+        name_prompt = TextPrompt(self, "Display name", "Upload SVG", source.stem.replace("_", " ").title())
         try:
             if name_prompt.ShowModal() != wx.ID_OK:
                 return
             self._asset_store().upload(source, self._asset_namespace(), name_prompt.GetValue())
             self._refresh_uploads()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
         finally:
             name_prompt.Destroy()
 
@@ -1885,14 +1929,14 @@ class SettingsDialog(AsyncDialog):
             if converter.ShowModal() != wx.ID_OK or converter.result is None: return
             result = converter.result
         finally: converter.Destroy()
-        name_prompt = wx.TextEntryDialog(self, "Display name", "Save converted graphic", source.stem.replace("_", " ").title())
+        name_prompt = TextPrompt(self, "Display name", "Save converted graphic", source.stem.replace("_", " ").title())
         try:
             if name_prompt.ShowModal() != wx.ID_OK: return
             from dataclasses import asdict
             self._asset_store().upload_traced_png(source, result.svg, name_prompt.GetValue(), asdict(result.settings))
             self._refresh_uploads(); self.restart_editor = True
         except (OSError, RuntimeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not convert PNG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not convert PNG", wx.OK | wx.ICON_ERROR, self)
         finally: name_prompt.Destroy()
 
     def _edit_png_trace(self, event):
@@ -1902,13 +1946,13 @@ class SettingsDialog(AsyncDialog):
         asset = self._upload_items[index]
         details = self._asset_store().traced_png_details(asset)
         if details is None:
-            wx.MessageBox("The selected graphic was not created from a retained PNG.", "PNG trace", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("The selected graphic was not created from a retained PNG.", "PNG trace", wx.OK | wx.ICON_INFORMATION, self)
             return
         source, raw_settings = details
         try:
             settings = RasterTraceSettings(**dict(raw_settings))
         except (TypeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not reopen PNG trace", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not reopen PNG trace", wx.OK | wx.ICON_ERROR, self)
             return
         converter = PngTraceDialog(self, source, settings)
         try:
@@ -1924,14 +1968,14 @@ class SettingsDialog(AsyncDialog):
             self.restart_editor = True
             self._update_upload_actions()
         except (OSError, RuntimeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not update PNG trace", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not update PNG trace", wx.OK | wx.ICON_ERROR, self)
         finally:
             converter.Destroy()
 
     def _upload_variant(self, event):
         selection = self.upload_list.GetSelection()
         if self._asset_namespace() != "symbols" or selection < 0 or selection >= len(self._upload_items):
-            wx.MessageBox(
+            message_box(
                 "Select an existing symbol family before adding a variant.",
                 "Add symbol variant",
                 wx.OK | wx.ICON_INFORMATION,
@@ -1974,7 +2018,7 @@ class SettingsDialog(AsyncDialog):
             )
             self._refresh_uploads()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not add symbol variant", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add symbol variant", wx.OK | wx.ICON_ERROR, self)
         finally:
             details.Destroy()
 
@@ -1983,7 +2027,7 @@ class SettingsDialog(AsyncDialog):
         if selection < 0 or selection >= len(self._upload_items):
             return
         item = self._upload_items[selection]
-        answer = wx.MessageBox(
+        answer = message_box(
             "Delete “{}” ({})? Existing placed artwork will remain, but it cannot be regenerated after this asset is removed.".format(item.name, item.variant),
             "Delete uploaded SVG",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -1995,7 +2039,7 @@ class SettingsDialog(AsyncDialog):
             self._asset_store().delete(self._asset_namespace(), item.asset_id, item.variant)
             self._refresh_uploads()
         except OSError as error:
-            wx.MessageBox(str(error), "Could not delete SVG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete SVG", wx.OK | wx.ICON_ERROR, self)
 
     def _preferences_from_controls(self):
         appearance = {
@@ -2003,10 +2047,9 @@ class SettingsDialog(AsyncDialog):
             "Light": "light",
             "Dark": "dark",
         }[self.appearance_choice.GetStringSelection()]
-        unit = MeasurementUnit.MILS if self.unit_choice.GetStringSelection() == "Mils (mil)" else MeasurementUnit.MILLIMETRES
         return AppPreferences(
             appearance=appearance,
-            measurement_unit=unit,
+            measurement_unit=self._measurement_unit(),
             hidden_symbol_ids=tuple(self._hidden_symbol_ids),
             hidden_label_ids=tuple(self._hidden_label_ids),
             favourite_font_names=tuple(self._favourite_font_names),
@@ -2019,7 +2062,7 @@ class SettingsDialog(AsyncDialog):
             self.preferences_store.save(preferences)
             self.preferences_changed(preferences)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save settings", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save settings", wx.OK | wx.ICON_ERROR, self)
             return False
         self._saved_preferences = preferences
         return True
@@ -2032,6 +2075,6 @@ class SettingsDialog(AsyncDialog):
             if save_project_data is not None:
                 save_project_data()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save Project Data settings", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save Project Data settings", wx.OK | wx.ICON_ERROR, self)
             return
         self.EndModal(wx.ID_OK)

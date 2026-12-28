@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Tuple
 
+import sys
+
 import wx
 
 from ..core.icon_catalog import BUILTIN_ICONS, LABEL_PRESETS, render_symbol
@@ -186,7 +188,7 @@ class AssetPickerDialog(wx.Dialog):
         self.m_AssetScroller = wx.ScrolledWindow(self, style=wx.VSCROLL | wx.BORDER_NONE)
         self.m_AssetScroller.SetBackgroundColour(palette["panel"])
         self.m_AssetScroller.SetScrollRate(0, 14)
-        if hasattr(self.m_AssetScroller, "ShowScrollbars"):
+        if sys.platform == "darwin" and hasattr(self.m_AssetScroller, "ShowScrollbars"):
             never = getattr(wx, "SHOW_SB_NEVER", 0)
             # The library is still wheel/trackpad scrollable. Hiding the
             # native rail avoids a bright Cocoa scrollbar in dark mode.

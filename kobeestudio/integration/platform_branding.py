@@ -142,7 +142,11 @@ def raise_window(handle: int) -> bool:
         keep_place = 0x0001 | 0x0002 | 0x0010  # no size, no move, no activate
         for position in (-1, -2):  # topmost, then normal again
             user32.SetWindowPos(window, ctypes.c_void_p(position), 0, 0, 0, 0, keep_place)
-        return bool(user32.SetForegroundWindow(window))
+        user32.SetForegroundWindow(window)
+        # The window is in front either way, so its taskbar button need not
+        # keep flashing for attention.
+        user32.FlashWindow(window, False)
+        return True
     except (AttributeError, OSError, TypeError, ValueError):
         return False
 

@@ -247,10 +247,39 @@ def styled_text(parent, label, colour="text", scale=1.0, weight="normal"):
     return control
 
 
-def _show_focus(control):
-    """Repaint ``control`` when keyboard focus arrives or leaves."""
-    for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS):
-        control.Bind(event_type, lambda event: (control.Refresh(False), event.Skip()))
+def prepare_painted_control(control):
+    """Give a painted ``control`` the behaviour native ones have by themselves.
+
+    It repaints in full when focus or size changes; Windows otherwise paints
+    only the newly uncovered part, which loses anything drawn at the right
+    edge. Tab moves on: a control that receives all keys must do this itself.
+    """
+    def repaint(event):
+        control.Refresh(False)
+        event.Skip()
+
+    def on_key(event):
+        if event.GetKeyCode() == wx.WXK_TAB and not (event.ControlDown() or event.AltDown()):
+            control.Navigate(
+                wx.NavigationKeyEvent.IsBackward if event.ShiftDown() else wx.NavigationKeyEvent.IsForward)
+        else:
+            event.Skip()
+
+    for event_type in (wx.EVT_SET_FOCUS, wx.EVT_KILL_FOCUS, wx.EVT_SIZE):
+        control.Bind(event_type, repaint)
+    control.Bind(wx.EVT_KEY_DOWN, on_key)
+
+
+def centre_when_shown(dialog):
+    """Open ``dialog`` in the middle of its parent instead of a screen corner."""
+    def on_init(event):
+        if dialog.GetParent() is not None:
+            dialog.CentreOnParent()
+        else:
+            dialog.CentreOnScreen()
+        event.Skip()
+
+    dialog.Bind(wx.EVT_INIT_DIALOG, on_init)
 
 
 class SurfacePanel(wx.Panel):
@@ -285,6 +314,21 @@ class SurfacePanel(wx.Panel):
 
     def paint_content(self, dc, colours):
         """Draw anything a subclass adds on top of the surface."""
+
+
+class Hairline(wx.Panel):
+    """A one-pixel divider that Tab skips."""
+
+    def __init__(self, parent):
+        super().__init__(parent, size=wx.Size(1, 1))
+        self.SetMinSize(wx.Size(1, 1))
+        self.SetBackgroundColour(design_colours(wx)["line"])
+
+    def AcceptsFocus(self):
+        return False
+
+    def AcceptsFocusFromKeyboard(self):
+        return False
 
 
 def add_dialog_footer(dialog, root, accept_label, accept=None, status=None):
@@ -322,6 +366,7 @@ def add_dialog_footer(dialog, root, accept_label, accept=None, status=None):
             event.Skip()
 
     dialog.Bind(wx.EVT_CHAR_HOOK, on_key)
+    centre_when_shown(dialog)
     return button
 
 
@@ -477,7 +522,7 @@ class ThemedChoice(wx.Control):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-        _show_focus(self)
+        prepare_painted_control(self)
 
     def natural_width(self):
         """Width that shows every choice in full."""
@@ -532,7 +577,8 @@ class ThemedChoice(wx.Control):
                 item = menu.AppendRadioItem(wx.ID_ANY, label)
                 item.Check(index == self._selection)
                 menu.Bind(wx.EVT_MENU, lambda event, item_index=index: self._select(item_index), item)
-            self.PopupMenu(menu)
+            # Directly below the field, also when opened from the keyboard.
+            self.PopupMenu(menu, wx.Point(0, self.GetClientSize().height))
         finally:
             menu.Destroy()
 
@@ -577,13 +623,16 @@ class ThemedChoice(wx.Control):
         draw_chevron(dc, rect.GetRight() - 15, rect.y + rect.height // 2, colours["text"])
 
 
-class ThemedSpinCtrlDouble(wx.Control):
-    """Text-editable floating field with Kobee-painted increment arrows."""
+class ThemedSpinCtrlDouble(wx.Panel):
+    """Text-editable floating field with Kobee-painted increment arrows.
+
+    A panel hands the keyboard focus to its text box, so Tab goes there.
+    """
 
     arrow_width = 19
 
     def __init__(self, parent, value="0", min=0.0, max=100.0, initial=0.0, inc=0.1):
-        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
+        super().__init__(parent, style=wx.BORDER_NONE | wx.TAB_TRAVERSAL)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self._minimum = float(min)
         self._maximum = float(max)
@@ -603,6 +652,7 @@ class ThemedSpinCtrlDouble(wx.Control):
         bind_click(self, self._on_click)
         self.editor.Bind(wx.EVT_TEXT, self._on_text)
         self.editor.Bind(wx.EVT_TEXT_ENTER, self._on_text_enter)
+        self.editor.Bind(wx.EVT_KILL_FOCUS, self._on_leave_editor)
         bind_numeric_mousewheel_guard(self)
         self.SetValue(initial)
 
@@ -686,6 +736,16 @@ class ThemedSpinCtrlDouble(wx.Control):
         changed = wx.CommandEvent(wx.EVT_TEXT.typeId, self.GetId())
         changed.SetEventObject(self)
         wx.PostEvent(self, changed)
+        event.Skip()
+
+    def _on_leave_editor(self, event):
+        """Show the number in use when the typed text is unreadable or out of range."""
+        try:
+            typed = self._finite(self.editor.GetValue())
+        except ValueError:
+            typed = None
+        if typed != self.GetValue():
+            self.SetValue(self.GetValue())
         event.Skip()
 
     def _on_text_enter(self, event):
@@ -809,6 +869,65 @@ class ThemedTextField(wx.Panel):
         dc.DrawRectangle(self.GetClientRect())
 
 
+class ThemedComboField(ThemedTextField):
+    """A text field that also offers a list of common values."""
+
+    ARROW_WIDTH = 30
+
+    def __init__(self, parent, value="", choices=()):
+        super().__init__(parent, value=value)
+        self._choices = tuple(str(choice) for choice in choices)
+        root = self.GetSizer()
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        root.Detach(self.editor)
+        row.Add(self.editor, 1, wx.EXPAND | wx.TOP | wx.BOTTOM | wx.LEFT, 9)
+        row.AddSpacer(self.ARROW_WIDTH)
+        root.Add(row, 1, wx.EXPAND)
+        bind_click(self, self._on_click)
+        self.editor.Bind(wx.EVT_KEY_DOWN, self._on_key)
+
+    def Enable(self, enable=True):
+        self.editor.Enable(enable)
+        result = super().Enable(enable)
+        self.Refresh(False)
+        return result
+
+    def _on_key(self, event):
+        if event.GetKeyCode() == wx.WXK_DOWN:
+            self._show_menu()
+        else:
+            event.Skip()
+
+    def _on_click(self, event):
+        if event.GetPosition().x >= self.GetClientSize().width - self.ARROW_WIDTH:
+            self._show_menu()
+        else:
+            self.editor.SetFocus()
+
+    def _show_menu(self):
+        if not self.IsEnabled():
+            return
+        menu = wx.Menu()
+        try:
+            for choice in self._choices:
+                item = menu.Append(wx.ID_ANY, choice)
+                menu.Bind(wx.EVT_MENU, lambda event, value=choice: self.SetValue(value), item)
+            self.PopupMenu(menu, wx.Point(0, self.GetClientSize().height))
+        finally:
+            menu.Destroy()
+
+    def _on_paint(self, event):
+        colours = _colours(self)
+        dc = buffered_paint_dc(self)
+        paint_background(dc, self)
+        dc.SetPen(wx.Pen(colours["accent"] if self.editor.HasFocus() else colours["edge"]))
+        dc.SetBrush(wx.Brush(colours["field"]))
+        rect = self.GetClientRect()
+        dc.DrawRectangle(rect)
+        draw_chevron(dc, rect.GetRight() - 15, rect.y + rect.height // 2,
+                     colours["text"] if shows_enabled(self) else colours["disabled"])
+
+
 class ThemedActionButton(wx.Control):
     """A small dialog action that does not revert to a native white button."""
 
@@ -830,7 +949,7 @@ class ThemedActionButton(wx.Control):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-        _show_focus(self)
+        prepare_painted_control(self)
 
     def DoGetBestSize(self):
         return self._best_size
@@ -922,7 +1041,7 @@ class KobeeTab(wx.Control):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
-        _show_focus(self)
+        prepare_painted_control(self)
 
     def set_gap(self, gap):
         """Set the clear space on each side of the label."""
@@ -1001,12 +1120,11 @@ class SectionRow(wx.Control):
         self.SetMinSize(wx.Size(-1, 50))
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
-        self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
         bind_click(self, lambda event: self.callback())
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_ENTER_WINDOW, lambda event: self._set_hovered(True))
         self.Bind(wx.EVT_LEAVE_WINDOW, lambda event: self._set_hovered(False))
-        _show_focus(self)
+        prepare_painted_control(self)
 
     def set_active(self, active):
         self.active = bool(active)
@@ -1065,8 +1183,7 @@ class ThemedListBox(wx.Control):
         self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
         self.Bind(wx.EVT_MOUSEWHEEL, self._on_wheel)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
-        self.Bind(wx.EVT_SET_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
-        self.Bind(wx.EVT_KILL_FOCUS, lambda event: (self.Refresh(False), event.Skip()))
+        prepare_painted_control(self)
 
     def Set(self, choices, details=()):
         """Replace the rows. ``details`` are shown muted at the right edge."""
@@ -1264,7 +1381,7 @@ class ThemedCheckBox(wx.Control):
         self._value = bool(value)
         width, _height = parent.GetTextExtent(self.GetLabel())
         self.SetMinSize(wx.Size(width + 30, 28))
-        _show_focus(self)
+        prepare_painted_control(self)
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         bind_click(self, self._on_click)
@@ -1328,7 +1445,7 @@ class ThemedTextButton(wx.Control):
         self.callback = callback
         width, _height = parent.GetTextExtent(self.GetLabel())
         self.SetMinSize(wx.Size(max(28, width + 14), 28))
-        _show_focus(self)
+        prepare_painted_control(self)
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         bind_click(self, self._on_click, deferred=True)

@@ -22,6 +22,7 @@ from ..core.project_data import (
     generated_variables,
     merge_kicad_variables,
 )
+from .dialogs import ListPrompt, message_box
 from .themed_controls import (
     FieldFlow, FieldFocusScroll, SurfacePanel, ThemedActionButton, ThemedCheckBox, ThemedChoice, ThemedListBox, ThemedTextField,
     add_dialog_footer, set_wrapped_label, styled_text,
@@ -258,7 +259,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         variables = self.editor._file_text_variables()
         if not any(str(name).startswith("KOBEE_") for name in variables):
             return
-        if wx.MessageBox(
+        if message_box(
             "This project has existing KOBEE_* KiCad variables but no kobee-project.json. Import recognised values into Project Data?",
             "Adopt existing Kobee variables", wx.YES_NO | wx.ICON_QUESTION, self,
         ) != wx.YES:
@@ -273,7 +274,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, TypeError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not adopt variables", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not adopt variables", wx.OK | wx.ICON_ERROR, self)
 
     def _field_section(self, sizer, title, scope, values, columns):
         self._heading(sizer, title)
@@ -370,7 +371,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not save Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save Project Data", wx.OK | wx.ICON_ERROR, self)
 
     def _add_custom(self, scope):
         dialog = FieldDefinitionDialog(self, scope)
@@ -389,14 +390,14 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (ValueError, OSError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _remove_reusable(self, scope):
         choices = [item for item in self.catalog.reusable_fields if item.scope == scope and item.field_id not in self.project_data.excluded_reusable_field_ids]
         if not choices: return
-        picker = wx.SingleChoiceDialog(self, "Select a reusable field to remove from this project", "Remove reusable field", [item.label for item in choices])
+        picker = ListPrompt(self, "Select a reusable field to remove from this project", "Remove reusable field", [item.label for item in choices])
         try:
             if picker.ShowModal() != wx.ID_OK: return
             selected = choices[picker.GetSelection()]
@@ -405,16 +406,16 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not remove reusable field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not remove reusable field", wx.OK | wx.ICON_ERROR, self)
         finally:
             picker.Destroy()
 
     def _save_reusable(self, scope):
         local = self.project_data.local_project_fields if scope == "project" else self.project_data.local_revision_fields
         if not local:
-            wx.MessageBox("Add a local custom field first.", "Reusable field", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Add a local custom field first.", "Reusable field", wx.OK | wx.ICON_INFORMATION, self)
             return
-        picker = wx.SingleChoiceDialog(self, "Select a local field to reuse in every project", "Save reusable field", [item.label for item in local])
+        picker = ListPrompt(self, "Select a local field to reuse in every project", "Save reusable field", [item.label for item in local])
         try:
             if picker.ShowModal() != wx.ID_OK: return
             field = local[picker.GetSelection()]
@@ -438,7 +439,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not save reusable field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save reusable field", wx.OK | wx.ICON_ERROR, self)
         finally:
             picker.Destroy()
 
@@ -455,7 +456,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not restore revision", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not restore revision", wx.OK | wx.ICON_ERROR, self)
 
     def _view_selected(self, event=None):
         checkpoint = self._selected_checkpoint()
@@ -468,12 +469,12 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
             label = field.label if field is not None else field_id
             display = field.format_value(value) if field is not None else str(value)
             lines.append("{}: {}".format(label, display))
-        wx.MessageBox("\n".join(lines), "Revision checkpoint details", wx.OK | wx.ICON_INFORMATION, self)
+        message_box("\n".join(lines), "Revision checkpoint details", wx.OK | wx.ICON_INFORMATION, self)
 
     def _delete_selected(self, event=None):
         checkpoint = self._selected_checkpoint()
         if checkpoint is None: return
-        if wx.MessageBox("Delete this immutable revision checkpoint? This cannot be undone.", "Delete revision", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Delete this immutable revision checkpoint? This cannot be undone.", "Delete revision", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         try:
             current = self.project_data.delete_revision(checkpoint.revision_id)
@@ -481,7 +482,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not delete revision", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete revision", wx.OK | wx.ICON_ERROR, self)
 
     def _copy_token(self, event=None):
         selection = self.variable_list.GetStringSelection()
@@ -507,9 +508,9 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
                 else:
                     changes.append("Update ${{{}}}: {} → {}".format(name, before, after))
             text = "No KiCad project-variable changes are pending." if not changes else "\n".join(changes)
-            wx.MessageBox(text, "KiCad sync preview", wx.OK | wx.ICON_INFORMATION, self)
+            message_box(text, "KiCad sync preview", wx.OK | wx.ICON_INFORMATION, self)
         except (ValueError, TypeError) as error:
-            wx.MessageBox(str(error), "Could not preview KiCad changes", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not preview KiCad changes", wx.OK | wx.ICON_ERROR, self)
 
     def _mark_dirty(self, event):
         self._dirty = True
@@ -517,7 +518,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         event.Skip()
 
     def _show_help(self, event=None):
-        wx.MessageBox(
+        message_box(
             "Global fields are configured in Settings and export as ${KOBEE_GLOBAL_*}.\n\n"
             "Project fields describe this PCB and export as ${KOBEE_PROJECT_*}.\n\n"
             "A revision checkpoint permanently records the revision draft and exports ${KOBEE_REVISION}, ${KOBEE_HARDWARE_VERSION}, and related release values. Restore copies an older checkpoint into a new draft; it never changes history.\n\n"
@@ -526,7 +527,7 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         )
 
     def _recover_bad_record(self, event=None):
-        if wx.MessageBox(
+        if message_box(
             "Kobee will copy the unreadable record beside the project, then create a new empty kobee-project.json. Continue?",
             "Recover Project Data", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self,
         ) != wx.YES:
@@ -534,11 +535,11 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
         try:
             backup = self.editor.recover_project_data()
             self.reload(self.editor.project_data, self.editor.project_data_catalog)
-            wx.MessageBox("The unreadable record was copied to:\n{}".format(backup), "Project Data recovered", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("The unreadable record was copied to:\n{}".format(backup), "Project Data recovered", wx.OK | wx.ICON_INFORMATION, self)
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not recover Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not recover Project Data", wx.OK | wx.ICON_ERROR, self)
 
     def _import_record(self, event=None):
         chooser = wx.FileDialog(
@@ -550,11 +551,11 @@ class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
                 return
             imported = self.editor.import_project_data_record(chooser.GetPath())
             self.reload(imported, self.editor.project_data_catalog)
-            wx.MessageBox("Project Data was imported. Sync to KiCad when you are ready to apply its variables.", "Project Data imported", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Project Data was imported. Sync to KiCad when you are ready to apply its variables.", "Project Data imported", wx.OK | wx.ICON_INFORMATION, self)
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not import Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not import Project Data", wx.OK | wx.ICON_ERROR, self)
         finally:
             chooser.Destroy()
 
@@ -650,7 +651,7 @@ class ProjectDataSettingsPage(FieldFocusScroll, wx.ScrolledWindow):
     def _add_field(self, kind):
         scope = "global"
         if kind == "reusable":
-            picker = wx.SingleChoiceDialog(self, "Where should this reusable field appear?", "Reusable field scope", ("Project details", "Revision draft"))
+            picker = ListPrompt(self, "Where should this reusable field appear?", "Reusable field scope", ("Project details", "Revision draft"))
             try:
                 if picker.ShowModal() != wx.ID_OK: return
                 scope = "project" if picker.GetSelection() == 0 else "revision"
@@ -675,14 +676,14 @@ class ProjectDataSettingsPage(FieldFocusScroll, wx.ScrolledWindow):
                 )
             self._build()
         except ValueError as error:
-            wx.MessageBox(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _delete_reusable(self, event=None):
         index = self.reusable_list.GetSelection()
         if not 0 <= index < len(self.catalog.reusable_fields): return
-        if wx.MessageBox("Remove this reusable field from the global catalog? Existing project data is preserved.", "Remove reusable field", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Remove this reusable field from the global catalog? Existing project data is preserved.", "Remove reusable field", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         fields = list(self.catalog.reusable_fields); del fields[index]
         self.catalog = ProjectDataCatalog(

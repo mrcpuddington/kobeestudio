@@ -188,13 +188,52 @@ def _cocoa():
     return send
 
 
+def _match_windows_appearance(wx_module: Any) -> None:
+    """Let Windows draw this process's menus and scrollbars in the chosen look.
+
+    Windows offers this only by number, from version 1903 on. Its own programs
+    use the same calls. An older version keeps its light menus.
+    """
+    try:
+        import ctypes
+
+        if sys.getwindowsversion().build < 18362:
+            return
+        uxtheme = ctypes.WinDLL("uxtheme")
+        set_preferred_app_mode, flush_menu_themes = uxtheme[135], uxtheme[136]
+        set_preferred_app_mode(2 if is_dark_mode(wx_module) else 3)  # force dark, force light
+        flush_menu_themes()
+    except (AttributeError, OSError, TypeError, ValueError):
+        return
+
+
+def match_scrollbars(window: Any, wx_module: Any) -> None:
+    """Draw a window's own scrollbar in the current look on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        dark = is_dark_mode(wx_module)
+        handle = ctypes.c_void_p(int(window.GetHandle()))
+        if sys.getwindowsversion().build >= 18362:
+            ctypes.WinDLL("uxtheme")[133](handle, bool(dark))  # allow dark mode for this window
+        ctypes.windll.uxtheme.SetWindowTheme(
+            handle, ctypes.c_wchar_p("DarkMode_Explorer" if dark else "Explorer"), None)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return
+
+
 def match_native_appearance(wx_module: Any) -> None:
-    """Give macOS scrollbars, menus and hint text the chosen light or dark look.
+    """Give the system's scrollbars, menus and hint text the chosen light or dark look.
 
     Without this they follow the system setting, so a light Kobee Studio on a
     dark Mac shows dark scrollbars and nearly invisible hints. wx 4.2 has no
     call for it, so this asks Cocoa directly and changes only this process.
     """
+    if sys.platform == "win32":
+        _match_windows_appearance(wx_module)
+        return
     if sys.platform != "darwin" or wx_module.GetApp() is None:
         return
     try:
@@ -259,6 +298,9 @@ def apply_native_theme(root: Any, wx_module: Any, palette: Mapping[str, Any]) ->
     static_box = getattr(wx_module, "StaticBox", None)
 
     for child in root.GetChildren():
+        if isinstance(child, wx_module.ScrolledWindow) or (
+                isinstance(child, wx_module.TextCtrl) and child.IsMultiLine()):
+            match_scrollbars(child, wx_module)
         try:
             if getattr(child, "keep_colour", False):
                 pass

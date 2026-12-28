@@ -10,7 +10,21 @@
   macOS Dock, the Windows taskbar and the app itself, replacing the bee.
 - Settings, Project Data, Board cleanup and every pop-up window use the same
   design and fit small windows. Project Data actions are now in the footer.
+- Messages, questions and name prompts use the same design. Escape answers them
+  with the choice that changes nothing.
+- Tab and Shift+Tab move through every control, not only text boxes.
 - Escape now closes Settings without saving.
+- On Windows, menus and scrollbars follow Kobee Studio's own light or dark
+  setting. Lists open directly below their field.
+- Fixed placing artwork being refused, and Kobee Studio then freezing, when
+  Windows reused the process number of an earlier window. Error details now go to
+  `kobeestudio-errors.log` in the Kobee Studio data folder.
+- Text longer than 600 characters pauses the live preview instead of stopping the
+  window after every change. It can still be placed.
+- Component presets use the chosen measurement unit.
+- A number that cannot be read, or is out of range, changes back to the one in use
+  when you leave its field.
+- Removing silkscreen now says that it also hides KiCad's reference and value text.
 - On macOS, scrollbars, hint text and fields follow Kobee Studio's own light or
   dark setting instead of the system's.
 - Updating artwork keeps its current board position, rotation and lock state if

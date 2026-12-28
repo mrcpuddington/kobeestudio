@@ -162,7 +162,9 @@ class PlatformBrandingTests(unittest.TestCase):
         with patch("sys.platform", "win32"), patch("ctypes.windll", Mock(user32=user32), create=True):
             self.assertTrue(allow_foreground(4321))
             # Even when Windows refuses the focus, the window is raised first.
-            self.assertFalse(raise_window(99))
+            self.assertTrue(raise_window(99))
+        # It is in front, so its taskbar button stops flashing.
+        self.assertFalse(user32.FlashWindow.call_args[0][1])
         self.assertEqual(4321, user32.AllowSetForegroundWindow.call_args[0][0].value)
         minus = [ctypes.c_void_p(value).value for value in (-1, -2)]
         self.assertEqual(minus, [call[0][1].value for call in user32.SetWindowPos.call_args_list])
