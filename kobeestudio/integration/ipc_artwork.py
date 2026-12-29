@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import sys
 import uuid
@@ -124,6 +125,54 @@ def selected_artwork(selection: Sequence[Any]):
     return None
 
 
+def legacy_payload(selection_sexpr: str) -> Optional[Mapping[str, Any]]:
+    """Read the edit data that the older plugin stored in footprint tags."""
+    match = re.search(r'\(tags\s+"kb_params=([^"\s]+)"\)', selection_sexpr)
+    if match is None:
+        return None
+    try:
+        payload = decode_metadata(match.group(1))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
+def callout_opening(
+    payload: Mapping[str, Any], on_back: bool, legacy: bool = False,
+) -> Optional[Point]:
+    """Return a callout's first opening relative to its footprint position.
+
+    The point is in the footprint's own frame, before rotation. Anything that
+    is not a component callout or array returns None.
+    """
+    try:
+        document = payload["document"]
+        opening = next(
+            item["position"] for item in document["objects"]
+            if str(item.get("object_id", "")).startswith("component.safe-zone")
+        )
+        x, y = float(opening["x"]), float(opening["y"])
+        version = tuple(int(part) for part in re.findall(r"\d+", str(payload["generator_version"]))[:3])
+        # The position was the component itself until the artwork was centred:
+        # 1.3.3 over IPC, 1.5.20 for the older plugin's tagged footprints.
+        if version >= ((1, 5, 20) if legacy else (1, 3, 3)):
+            origin = document["origin"]
+            x, y = x - float(origin["x"]), y - float(origin["y"])
+        settings = payload.get("legacy_settings") or {}
+        layers = settings.get("OutputLayers") or (
+            settings.get("LayerComboBox") or document.get("output_layer") or "F.SilkS",
+        )
+        built_on_back = all(str(layer).startswith("B.") for layer in layers)
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
+        return None
+    if built_on_back:
+        x = -x
+    if built_on_back != on_back:
+        # KiCad flips a footprint about its own horizontal axis.
+        y = -y
+    return Point(x, y)
+
+
 def selected_legacy_artwork(selection: Sequence[Any], selection_sexpr: str):
     """Open a selected 1.2.x SWIG footprint through IPC's text export.
 
@@ -133,12 +182,8 @@ def selected_legacy_artwork(selection: Sequence[Any], selection_sexpr: str):
     """
     if len(selection) != 1:
         return None
-    match = re.search(r'\(tags\s+"kb_params=([^"\s]+)"\)', selection_sexpr)
-    if match is None:
-        return None
-    try:
-        payload = decode_metadata(match.group(1))
-    except (TypeError, ValueError, json.JSONDecodeError):
+    payload = legacy_payload(selection_sexpr)
+    if payload is None:
         return None
     if payload.get("format") == "kobee-studio-composition":
         settings = payload.get("legacy_settings", {})
@@ -460,6 +505,42 @@ class IpcArtworkPlacement:
         footprint = self.build_footprint(artwork, payload, output_layer, output_layers=output_layers)
         return self._place_footprint(footprint, old_footprint, start_interactive_move, "artwork")
 
+    def _callout_opening(self, footprint) -> Optional[Point]:
+        payload, legacy = None, False
+        for item in footprint.definition.items:
+            if getattr(item, "name", "") == METADATA_FIELD_NAME:
+                try:
+                    payload = decode_metadata(item.text.value)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    return None
+                break
+        else:
+            payload = getattr(self.session, "legacy_payloads", {}).get(footprint.id.value)
+            legacy = True
+        if not isinstance(payload, Mapping):
+            return None
+        on_back = getattr(footprint, "layer", None) == self._api()["BoardLayer"].BL_B_Cu
+        return callout_opening(payload, on_back, legacy)
+
+    def _updated_position(self, footprint, old_footprint):
+        """Keep a callout's opening over its component when its size changes.
+
+        The footprint position is the middle of the whole label, so a longer
+        text would otherwise push the opening off the component.
+        """
+        before = self._callout_opening(old_footprint)
+        after = self._callout_opening(footprint) if before is not None else None
+        if after is None:
+            return old_footprint.position
+        dx, dy = before.x - after.x, before.y - after.y
+        angle = math.radians(old_footprint.orientation.degrees)
+        sine, cosine = math.sin(angle), math.cos(angle)
+        api = self._api()
+        return old_footprint.position + api["Vector2"].from_xy(
+            round(api["from_mm"](dx * cosine + dy * sine)),
+            round(api["from_mm"](dy * cosine - dx * sine)),
+        )
+
     def _place_footprint(self, footprint, old_footprint, start_interactive_move, label):
         replacement = (
             old_footprint is not None and sys.platform == "win32"
@@ -488,7 +569,7 @@ class IpcArtworkPlacement:
                 except Exception:
                     pass
                 footprint.proto.id.CopyFrom(old_footprint.id)
-            footprint.position = old_footprint.position
+            footprint.position = self._updated_position(footprint, old_footprint)
             footprint.orientation = old_footprint.orientation
             try:
                 footprint.locked = old_footprint.locked

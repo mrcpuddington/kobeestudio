@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
@@ -49,6 +49,8 @@ class IpcSession:
 
     kicad: Any
     board: Any
+    # Edit data of selected artwork from the older plugin, by footprint id.
+    legacy_payloads: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def connect(
@@ -103,17 +105,19 @@ class IpcSession:
         return self.board.get_selection()
 
     def selected_artwork(self):
-        from .ipc_artwork import selected_artwork, selected_legacy_artwork
+        from .ipc_artwork import legacy_payload, selected_artwork, selected_legacy_artwork
 
         selection = self.selected_items()
         current = selected_artwork(selection)
         if current is not None:
             return current
         if len(selection) == 1:
-            return selected_legacy_artwork(
-                selection,
-                self.board.get_selection_as_string(),
-            )
+            exported = self.board.get_selection_as_string()
+            legacy = selected_legacy_artwork(selection, exported)
+            if legacy is not None:
+                # An update needs this to find where the old artwork sat.
+                self.legacy_payloads[legacy[1].id.value] = legacy_payload(exported)
+            return legacy
         return None
 
     def begin_commit(self):

@@ -21,6 +21,8 @@
   `kobeestudio-errors.log` in the Kobee Studio data folder.
 - Text longer than 600 characters pauses the live preview instead of stopping the
   window after every change. It can still be placed.
+- Editing a component callout or array keeps its opening over the component. It
+  used to move when the text or size changed.
 - Component presets use the chosen measurement unit.
 - A number that cannot be read, or is out of range, changes back to the one in use
   when you leave its field.

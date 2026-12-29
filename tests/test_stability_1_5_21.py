@@ -381,6 +381,100 @@ class UpdatePlacementTests(unittest.TestCase):
         self.assertEqual((77_000_000, 55_000_000), (updated[0].position.x, updated[0].position.y))
         self.assertEqual(90, updated[0].orientation.degrees)
 
+    @staticmethod
+    def _callout(text, layer="F.SilkS", version=None, count=1):
+        from kobeestudio.core.component_callout import ComponentCalloutSpec
+        from kobeestudio.core.legacy_adapter import build_footprint_payload
+        from kobeestudio.core.studio_artwork import render_component_callout_artwork
+
+        spec = ComponentCalloutSpec(
+            title=text, component_width_mm=2.6, component_height_mm=1.8, array_count=count, array_pitch_mm=8.0)
+        artwork = render_component_callout_artwork(TextVectorizer(TextGeometry().buzzard), spec)
+        payload = build_footprint_payload({"OutputLayers": [layer]}, document=artwork.document)
+        if version:
+            payload["generator_version"] = version
+        return artwork, payload
+
+    def _opening_after_update(self, old, new, layer="F.SilkS", degrees=0, legacy=False, flipped=False):
+        """Return where the opening was and is, in nanometres on the board."""
+        from kipy.geometry import Angle, Vector2
+        from kobeestudio.integration.ipc_artwork import IpcArtworkPlacement
+
+        (old_artwork, old_payload), (new_artwork, new_payload) = old, new
+        builder = IpcArtworkPlacement(SimpleNamespace())
+        current = builder.build_footprint(old_artwork, old_payload, layer)
+        current.proto.id.value = "same-id"
+        if legacy:
+            current.definition.items = [
+                item for item in current.definition.items if getattr(item, "name", "") != "KOBEE_STUDIO_DATA"]
+        if flipped:
+            current.layer = builder._api()["BoardLayer"].BL_B_Cu
+        current.position = Vector2.from_xy_mm(50, 40)
+        current.orientation = Angle.from_degrees(degrees)
+        placement, updated = self._placement(current)
+        if legacy:
+            placement.session.legacy_payloads = {"same-id": old_payload}
+        with patch("sys.platform", "darwin"):
+            placement.place(new_artwork, new_payload, layer, old_footprint=current)
+
+        def opening(artwork, position, origin, back, turned_over=False):
+            point = next(item.position for item in artwork.document.objects
+                         if item.object_id.startswith("component.safe-zone"))
+            x, y = point.x - origin.x, point.y - origin.y
+            local = Vector2.from_xy_mm(-x if back else x, -y if turned_over else y)
+            return (position + local).rotate(Angle.from_degrees(degrees), position)
+
+        from kobeestudio.core.shape_geometry import Point
+        back = layer.startswith("B.")
+        old_origin = Point() if old_payload["generator_version"] in ("1.2.1", "1.4.1") and (
+            legacy or old_payload["generator_version"] == "1.2.1") else old_artwork.document.origin
+        return (
+            opening(old_artwork, current.position, old_origin, back, flipped),
+            opening(new_artwork, updated[0].position, new_artwork.document.origin, back),
+            updated[0],
+        )
+
+    def _assert_same_place(self, before, after):
+        self.assertAlmostEqual(before.x, after.x, delta=5)
+        self.assertAlmostEqual(before.y, after.y, delta=5)
+
+    def test_callout_opening_stays_on_the_component(self):
+        for layer in ("F.SilkS", "B.SilkS"):
+            for degrees in (0, 90, 37.5, -120):
+                with self.subTest(layer=layer, degrees=degrees):
+                    before, after, updated = self._opening_after_update(
+                        self._callout("LED", layer), self._callout("POWER SUPPLY", layer), layer, degrees)
+                    self._assert_same_place(before, after)
+                    self.assertNotEqual((50_000_000, 40_000_000), (updated.position.x, updated.position.y))
+                    self.assertAlmostEqual(degrees, updated.orientation.degrees)
+
+    def test_array_keeps_its_first_opening_when_it_grows(self):
+        before, after, _ = self._opening_after_update(
+            self._callout("A\nB", count=2), self._callout("A\nB\nLONGER", count=3), degrees=90)
+        self._assert_same_place(before, after)
+
+    def test_older_callouts_keep_their_opening(self):
+        for version, legacy in (("1.2.1", False), ("1.2.1", True), ("1.4.1", False), ("1.4.1", True)):
+            with self.subTest(version=version, legacy=legacy):
+                before, after, _ = self._opening_after_update(
+                    self._callout("LED", version=version), self._callout("POWER SUPPLY"), legacy=legacy)
+                self._assert_same_place(before, after)
+
+    def test_flipped_array_keeps_its_first_opening(self):
+        before, after, _ = self._opening_after_update(
+            self._callout("A\nB", count=2), self._callout("A\nLONGER", count=2), flipped=True, degrees=30)
+        self._assert_same_place(before, after)
+
+    def test_unchanged_callout_does_not_move(self):
+        _, _, updated = self._opening_after_update(self._callout("LED"), self._callout("LED"), degrees=33)
+        self.assertEqual((50_000_000, 40_000_000), (updated.position.x, updated.position.y))
+
+    def test_other_artwork_still_updates_around_its_middle(self):
+        from kobeestudio.integration.ipc_artwork import callout_opening
+
+        self.assertIsNone(callout_opening({"legacy_settings": {}}, False))
+        self.assertIsNone(callout_opening({"generator_version": "1.6.0", "document": {"objects": []}}, False))
+
     def test_update_reports_deleted_artwork(self):
         from kobeestudio.integration.ipc_artwork import ArtworkMissingError
 
