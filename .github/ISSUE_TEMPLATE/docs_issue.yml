@@ -1,0 +1,32 @@
+name: Manual or docs issue
+description: Report a mistake, a gap or something unclear in the manual or README
+title: "[Docs]: "
+labels: ["📚 Documentation"]
+assignees: ["mrcpuddington"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The page name or link.
+      placeholder: https://kobee.com.au/tutorials/kobee-studio-install
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong, missing or unclear?
+      description: Copy the sentence if you can. Screenshots help too.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What should it say?
+      description: Optional. Leave this blank if you're not sure.
+  - type: input
+    id: version
+    attributes:
+      label: Kobee Studio version
+      description: Optional. It is beside the name at the top of the app.
+      placeholder: 1.6.0
