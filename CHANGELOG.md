@@ -27,6 +27,14 @@
 - Removing silkscreen now says that it also hides KiCad's reference and value text.
 - On macOS, scrollbars, hint text and fields follow Kobee Studio's own light or
   dark setting instead of the system's.
+- On Linux, label text shows as soon as the window opens, a reopened variable label
+  is no longer faint, and the window comes back in front of KiCad after a Settings
+  change. File windows open in the home folder instead of the plugin's own folder,
+  which KiCad deletes on every update.
+- The Designators guidance is readable, and Settings and Convert PNG fit all their
+  content at the smallest size.
+- The README and the Plugin and Content Manager name the packages Ubuntu and Debian
+  need first.
 - Updating artwork keeps its current board position, rotation and lock state if
   it was changed while Kobee Studio was open. If the original was deleted, Kobee
   Studio now says so and offers to place the design as new artwork.

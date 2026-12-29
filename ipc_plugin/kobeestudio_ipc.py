@@ -199,8 +199,23 @@ def _write_errors_to_file(config_dir: Path) -> None:
             pass
 
 
+def _leave_plugin_folder() -> None:
+    """Make Linux file windows open in the home folder.
+
+    KiCad starts plugins inside their installed folder and GTK file windows
+    open in the current one. KiCad deletes that folder on every update, along
+    with any backup saved there.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            os.chdir(Path.home())
+        except OSError:
+            pass
+
+
 def main(startup_action=None) -> int:
     """Open the existing editor and place its artwork through KiCad IPC."""
+    _leave_plugin_folder()
     configure_process_identity()
     configure_display_scaling()
     app = wx.App(False)

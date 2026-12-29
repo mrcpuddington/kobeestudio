@@ -388,6 +388,9 @@ class PngTraceDialog(AsyncDialog):
             for event_type in event_types:
                 control.Bind(event_type, self._changed)
         self._queue_preview()
+        # Controls are taller on some systems. Without this the last line is cut.
+        needed = self.ClientToWindowSize(outer.CalcMin()).height
+        self.SetMinSize(wx.Size(820, max(540, needed))); self.SetSize(wx.Size(960, max(600, needed)))
 
     def settings(self):
         return RasterTraceSettings(self.threshold.GetValue(), self.invert.GetValue(), self.alpha.GetValue(), self.crop.GetValue(), self.smoothing.GetValue(), self.despeckle.GetValue(), self.width.GetValue())
@@ -600,7 +603,10 @@ class SettingsDialog(AsyncDialog):
         self.sidebar.SetSizer(inset)
         add_dialog_footer(self, root, "Save settings", self._on_ok)
         self.SetSizer(root)
-        self.SetMinSize(wx.Size(620, 460))
+        # The whole side menu and the footer must fit. Linux counts the title
+        # bar in the window's size, hence the extra room.
+        menu_height = self.sidebar.GetBestSize().height + 62 + 40
+        self.SetMinSize(wx.Size(620, max(460, menu_height)))
 
         self._build_general_page()
         self._build_profile_page()

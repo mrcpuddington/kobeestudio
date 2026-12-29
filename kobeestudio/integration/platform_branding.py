@@ -127,13 +127,44 @@ def allow_foreground(process_id: int) -> bool:
         return False
 
 
+def _focus_x11_window(handle: int) -> bool:
+    """Focus an X11 window as of now.
+
+    A desktop ignores a request dated before the last click in another
+    program, which is how a window that opens without a click is dated.
+    """
+    try:
+        gdk = ctypes.CDLL("libgdk-3.so.0")
+        gdk.gdk_display_get_default.restype = ctypes.c_void_p
+        gdk.gdk_display_get_name.argtypes = [ctypes.c_void_p]
+        gdk.gdk_display_get_name.restype = ctypes.c_char_p
+        display = gdk.gdk_display_get_default()
+        if not handle or not display or (gdk.gdk_display_get_name(display) or b"").startswith(b"wayland"):
+            return False
+        gdk.gdk_x11_window_lookup_for_display.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        gdk.gdk_x11_window_lookup_for_display.restype = ctypes.c_void_p
+        window = gdk.gdk_x11_window_lookup_for_display(display, int(handle))
+        if not window:
+            return False
+        gdk.gdk_x11_get_server_time.argtypes = [ctypes.c_void_p]
+        gdk.gdk_x11_get_server_time.restype = ctypes.c_uint32
+        gdk.gdk_window_focus.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        gdk.gdk_window_focus.restype = None
+        gdk.gdk_window_focus(window, gdk.gdk_x11_get_server_time(window))
+        return True
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 def raise_window(handle: int) -> bool:
-    """Bring one of this process's windows in front of KiCad on Windows.
+    """Bring one of this process's windows in front of KiCad.
 
     Without the foreground right Windows only flashes the taskbar button.
     Making the window topmost for a moment puts it in front even then, and it
     does not stay above other programs afterwards.
     """
+    if sys.platform.startswith("linux"):
+        return _focus_x11_window(handle)
     if sys.platform != "win32":
         return False
     try:

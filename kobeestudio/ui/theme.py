@@ -273,6 +273,42 @@ def clear_native_background(control: Any) -> None:
         return
 
 
+def keep_text_in_view(editor: Any, wx_module: Any) -> None:
+    """Stop a multi-line text box from opening with its text out of view on Linux.
+
+    A page is laid out from zero size. GTK scrolls the box while it is that
+    small and keeps the scroll afterwards, so the box looks empty.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    collapsed = True
+
+    def check(remaining):
+        if not editor or editor.IsBeingDeleted():
+            return
+        if not editor.IsFrozen():  # GTK detaches the text meanwhile
+            caret = editor.GetInsertionPoint()
+            place = editor.PositionToCoords(caret)
+            if place is not None and (place.x < 0 or place.y < 0):
+                editor.ShowPosition(caret)
+        if remaining:
+            wx_module.CallLater(100, check, remaining - 1)
+
+    def on_size(event):
+        nonlocal collapsed
+        size = event.GetSize()
+        event.Skip()
+        if size.width < 20 or size.height < 20:
+            collapsed = True
+        elif collapsed:
+            collapsed = False
+            # GTK scrolls at some point after the box gets its size, later on
+            # a busy computer.
+            check(15)
+
+    editor.Bind(wx_module.EVT_SIZE, on_size)
+
+
 def apply_native_theme(root: Any, wx_module: Any, palette: Mapping[str, Any]) -> None:
     """Apply readable colours to native controls in the standalone IPC app."""
     text_colour = palette["text"]
