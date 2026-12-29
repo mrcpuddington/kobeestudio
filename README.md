@@ -24,14 +24,14 @@
 
 Kobee Studio opens from KiCad's PCB Editor. Pick what you want to make, watch the preview as you change it, then place it on the board. To change it later, select the artwork and open Kobee Studio again.
 
-> **1.6.0 is being tested.** This page describes 1.6.0. The current stable release is [1.5.20](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.5.20), and KiCad's own catalogue currently offers 1.4.1.
+The current stable release is [1.6.0](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.6.0). KiCad's own catalogue currently offers 1.4.1.
 
 ## What's new in 1.6.0
 
 - **A new look** in light and dark. Each tool shows its main settings first and keeps the rest in sections you can open.
 - **Labels keep clear of their text.** Outlines, tabs, flags and tall labels no longer cut into the lettering.
 - **Better connector labels.** There are more pin spacings to choose from, small spacings work straight away, and openings clear large pads.
-- **Safer updates.** Updated artwork keeps its position, rotation and lock state on the board.
+- **Safer updates.** Updated artwork keeps its position, rotation and lock state on the board, and callouts stay over their part.
 - **Clearer messages** for missing characters, empty project values, invalid templates and damaged backups.
 - **Many Windows, macOS and Linux fixes**, including freezes, launch problems and blurry text on Windows.
 
@@ -140,9 +140,9 @@ If the installation window stops with nothing in its **Details** box, drag it as
 
 ### From a downloaded file
 
-This gives you the current stable release, 1.5.20.
+This gives you the current stable release, 1.6.0.
 
-1. Download [Kobee-Studio-1.5.20-pcm.zip](https://github.com/mrcpuddington/kobeestudio/releases/download/v1.5.20/Kobee-Studio-1.5.20-pcm.zip). Don't unzip it.
+1. Download [Kobee-Studio-1.6.0-pcm.zip](https://github.com/mrcpuddington/kobeestudio/releases/download/v1.6.0/Kobee-Studio-1.6.0-pcm.zip). Don't unzip it.
 2. In KiCad's main window, open **Plugin and Content Manager** and choose **Install from File…**.
 3. Select the ZIP and choose **Apply Pending Changes** if it is shown.
 
@@ -183,7 +183,7 @@ https://raw.githubusercontent.com/mrcpuddington/mrcpuddington-kicad-repository/t
 
 ### Tested on
 
-| System | 1.6.0 development build |
+| System | Kobee Studio 1.6.0 with |
 | --- | --- |
 | macOS | KiCad 10.0.5 |
 | Windows 11 | KiCad 10.0.5 |

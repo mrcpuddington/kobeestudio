@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.6.0 (unreleased)
+## 1.6.0 - 2026-12-30
+
+1.6.0 is the current stable release for KiCad 10. The release ZIP is available
+through GitHub. KiCad's own catalogue follows its separate review process.
+See the [release notes](docs/releases/1.6.0-notes.md) and
+[GitHub release](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.6.0).
 
 - New look for the whole app in light and dark, matching the new Kobee design.
   Each tool shows its main settings first, with the rest in sections that
@@ -128,8 +133,6 @@
 
 ## 1.5.20 - 2026-11-07
 
-1.5.20 is the current stable release for KiCad 10. The release ZIP is available
-through GitHub. KiCad's official catalog follows its separate review process.
 See the [release notes](docs/releases/1.5.20-notes.md) and
 [GitHub release](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.5.20).
 
