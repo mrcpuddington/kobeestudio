@@ -156,9 +156,11 @@ KiCad reviews each update before listing it, so this version can be older. It is
 
 ### Open it
 
+After installing or updating, quit KiCad completely and open it again.
+
 Open a saved board in PCB Editor, then choose **Tools → External Plugins → Kobee Studio: Create PCB Artwork**, or use the toolbar button.
 
-No button? Restart PCB Editor, then check that **Show Button** is on for **Create PCB Artwork** under **Preferences → Action Plugins**. The manual has more [troubleshooting](https://kobee.com.au/tutorials/kobee-studio-troubleshooting).
+No button? Wait a minute, then quit KiCad completely, not only PCB Editor, and open it again. If it is still missing, check that **Show Button** is on for **Create PCB Artwork** under **Preferences → Action Plugins**. The manual has more [troubleshooting](https://kobee.com.au/tutorials/kobee-studio-troubleshooting).
 
 <details>
 <summary>Kobee's own catalogues</summary>
