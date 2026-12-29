@@ -226,6 +226,7 @@ class WindowTests(unittest.TestCase):
             wx.Yield()
             wx.MilliSleep(10)
 
+    @unittest.skipIf(wx.Platform == "__WXMAC__", "wx cannot report text positions on macOS")
     def test_the_label_text_is_visible_when_the_editor_opens(self):
         self.dialog.Show()
         self._settle(1.2)
