@@ -190,6 +190,26 @@ I've started to create a more robust **[Roadmap](https://github.com/mrcpuddingto
 
 Kobee Studio is a KiCad plugin, not a footprint library.
 
+### Linux: install these packages first
+
+On Ubuntu and Debian, KiCad needs two system packages before it can start Kobee Studio:
+
+```bash
+sudo apt install python3-venv python3-wxgtk4.0
+```
+
+Without `python3-venv` KiCad shows no Kobee Studio button and gives no message.
+
+If you installed Kobee Studio before `python3-venv`, reinstalling it is not enough, because KiCad keeps the incomplete environment it made. Close KiCad, delete that environment, then open KiCad again:
+
+```bash
+rm -r ~/.cache/kicad/10.0/python-environments/com.github.mrcpuddington.kobeestudio
+```
+
+KiCad needs an internet connection the first time it opens PCB Editor afterwards. The button can take a minute to appear.
+
+If the installation window stops with nothing in its **Details** box, drag it aside: KiCad's question about enabling its API can open behind it. Choose **Yes**.
+
 ### Preferred: KiCad's official plugin repository
 
 Kobee Studio is included in the official catalogue. From KiCad's main window, open **Plugin and Content Manager**, select **KiCad official repository**, refresh, find **Kobee Studio**, choose the offered version and **Install**, then **Apply Pending Changes**.

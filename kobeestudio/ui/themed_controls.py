@@ -12,7 +12,7 @@ import math
 
 import wx
 
-from .theme import clear_native_background, design_colours, ui_font, mono_font
+from .theme import clear_native_background, design_colours, keep_text_in_view, ui_font, mono_font
 
 
 def bind_click(control, handler, deferred=False):
@@ -814,6 +814,8 @@ class ThemedTextField(wx.Panel):
         # Its own colours can differ from the page's, such as on the board.
         self.editor.keep_colour = True
         self._apply_colours()
+        if multiline:
+            keep_text_in_view(self.editor, wx)
         if hint:
             self.SetDescriptiveText(hint)
         root = wx.BoxSizer(wx.VERTICAL)

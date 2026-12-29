@@ -128,7 +128,7 @@ def _ensure_wx():
 
 wx = _ensure_wx()
 
-from kobeestudio.core.data_paths import user_config_root
+from kobeestudio.core.data_paths import copy_older_linux_data, user_config_root
 from kobeestudio.core.legacy_adapter import build_footprint_payload
 from kobeestudio.core.text_geometry import TextGeometry
 from kobeestudio.integration.ipc_artwork import ArtworkMissingError, IpcArtworkPlacement
@@ -199,8 +199,23 @@ def _write_errors_to_file(config_dir: Path) -> None:
             pass
 
 
+def _leave_plugin_folder() -> None:
+    """Make Linux file windows open in the home folder.
+
+    KiCad starts plugins inside their installed folder and GTK file windows
+    open in the current one. KiCad deletes that folder on every update, along
+    with any backup saved there.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            os.chdir(Path.home())
+        except OSError:
+            pass
+
+
 def main(startup_action=None) -> int:
     """Open the existing editor and place its artwork through KiCad IPC."""
+    _leave_plugin_folder()
     configure_process_identity()
     configure_display_scaling()
     app = wx.App(False)
@@ -219,6 +234,10 @@ def main(startup_action=None) -> int:
         if not singleton.acquire_or_activate():
             _trace("existing Studio window focused")
             return 0
+        try:
+            copy_older_linux_data(config_dir)
+        except OSError as error:
+            print("Could not copy the older saved items: {}".format(error), file=sys.stderr)
         session = IpcSession.connect(client_name=unique_client_name())
         _trace("IPC connected")
         placement = IpcArtworkPlacement(session)

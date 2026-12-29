@@ -90,7 +90,7 @@ from .async_dialog import AsyncDialog
 from .settings_dialog import PngTraceDialog, SettingsDialog
 from .project_data_ui import ProjectDataPage
 from ..integration.ipc_artwork import IpcArtworkPlacement, METADATA_FIELD_NAME, decode_metadata
-from .theme import apply_native_theme, clear_native_background, design_colours, match_native_appearance, mono_font, set_appearance_preference, ui_font
+from .theme import apply_native_theme, clear_native_background, design_colours, keep_text_in_view, match_native_appearance, mono_font, set_appearance_preference, ui_font
 from .dialogs import TextPrompt, message_box
 from .themed_controls import (
     FieldFlow,
@@ -480,6 +480,8 @@ class EditorTextField(wx.Panel):
         self.SetMinSize(wx.Size(104, 76 if multiline else 34))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.editor.Bind(wx.EVT_TEXT, self._relay_text)
+        if multiline:
+            keep_text_in_view(self.editor, wx)
         if multiline and sys.platform == "win32":
             self.editor.Bind(wx.EVT_TEXT_PASTE, self._on_paste)
 
@@ -487,10 +489,21 @@ class EditorTextField(wx.Panel):
         return self.editor.GetValue()
 
     def SetValue(self, value):
+        self._leave_hint(value)
         self.editor.SetValue(str(value))
 
     def ChangeValue(self, value):
+        self._leave_hint(value)
         self.editor.ChangeValue(str(value))
+
+    def _leave_hint(self, value):
+        """Keep new text from taking the hint's faint grey on Linux.
+
+        GTK colours text as it is written, and wx restores the normal colour
+        only after replacing a visible hint. The space uses up the grey.
+        """
+        if self._multiline and sys.platform.startswith("linux") and str(value) and not self.editor.GetValue():
+            self.editor.ChangeValue(" ")
 
     def WriteText(self, value):
         self.editor.WriteText(str(value))
@@ -2449,7 +2462,7 @@ class ToolPage(wx.Panel):
                 )
             else:
                 box = self._card("Designator automation")
-                box.Add(FlowText(self, label="Create styled labels from footprint references at their existing anchors."), 0, wx.BOTTOM, 12)
+                box.Add(FlowText(self, label="Create styled labels from footprint references at their existing anchors."), 0, wx.EXPAND | wx.BOTTOM, 12)
                 grid = self._grid(box)
                 scope = self._add(grid, "DesignatorScopeChoice", "Apply to", self.choice(("Selected footprints", "Whole board"), "Selected footprints"))
                 self._designator_profiles = self.dialog.profile_store.list("labels")
