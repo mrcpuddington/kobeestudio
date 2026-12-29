@@ -1,5 +1,6 @@
 """Suggest editable overlay settings for a selected straight connector row."""
 
+import math
 import re
 
 from ..core.pin_header import HEADER_PITCH_CHOICES, maximum_pin_label_height
@@ -10,6 +11,25 @@ _CONNECTOR_NAME = re.compile(
     r"(?:^|[:_-])(?:connector|conn|pinheader|pinsocket|header|socket|terminalblock|jst)(?:[:_-]|$)",
     re.IGNORECASE,
 )
+
+PAD_MARGIN_MM = 0.20
+
+
+def _pad_span_mm(copper):
+    """Diameter of the smallest circle that covers one pad, about its centre.
+
+    The usual openings are round at the ends, so a square pad needs room for
+    its corners and not only for its sides.
+    """
+    from kipy.proto.board.board_types_pb2 import PSS_CIRCLE, PSS_OVAL, PSS_ROUNDRECT
+
+    width, height = copper.size.x / 1_000_000, copper.size.y / 1_000_000
+    if copper.shape in (PSS_CIRCLE, PSS_OVAL):
+        return max(width, height)
+    radius = 0.0
+    if copper.shape == PSS_ROUNDRECT:
+        radius = min(width, height) * min(0.5, max(0.0, copper.corner_rounding_ratio))
+    return math.hypot(width - 2 * radius, height - 2 * radius) + 2 * radius
 
 
 def connector_prefill(selection):
@@ -40,8 +60,11 @@ def connector_prefill(selection):
         return None
 
     labels = []
+    pad_size_mm = 0.0
     for index, pad in enumerate(ordered):
         position = pad.position
+        for copper in pad.padstack.copper_layers:
+            pad_size_mm = max(pad_size_mm, _pad_span_mm(copper))
         if (
             abs(getattr(position, cross) - getattr(first, cross)) > 10_000
             or abs(getattr(position, axis) - (start + index * step_mm * 1_000_000)) > 10_000
@@ -65,7 +88,9 @@ def connector_prefill(selection):
         "HeaderOrientationChoice": "Horizontal" if horizontal else "Vertical",
         "HeaderPinSideChoice": "Top" if horizontal else "Left",
         "HeaderPin1Choice": "Start" if forward else "End",
-        "HeaderPadClearanceCtrl": min(2.0, pitch),
+        # Keep artwork off the copper of large and square pads. Round up, so
+        # the shown value never cuts into the margin.
+        "HeaderPadClearanceCtrl": max(min(2.0, pitch), math.ceil(round((pad_size_mm + PAD_MARGIN_MM) * 100, 6)) / 100),
         "HeightCtrl": label_height,
         "LayerComboBox": BOTTOM_SILKSCREEN if bottom else FRONT_SILKSCREEN,
     }

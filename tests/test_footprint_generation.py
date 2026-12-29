@@ -10,10 +10,19 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+
+
+def _find_kicad_cli() -> str | None:
+    found = shutil.which("kicad-cli")
+    if found:
+        return found
+    macos_cli = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+    return macos_cli if os.path.exists(macos_cli) else None
 
 try:
     import pcbnew
@@ -248,11 +257,12 @@ class FootprintGenerationTests(unittest.TestCase):
                 geometry.buzzard.fontName = font
                 self.assertTrue(geometry.generate("R2D7"))
 
-    @unittest.skipUnless(os.path.exists("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"), "requires KiCad CLI on macOS")
+    @unittest.skipUnless(_find_kicad_cli() is not None, "requires KiCad CLI")
     def test_acceptance_board_exports_all_supported_layer_gerbers(self):
         """Exercise the KiCad file parser and Gerber exporter, not only text output."""
         compatibility = KiCadCompatibility()
-        cli = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+        cli = _find_kicad_cli()
+        assert cli is not None
         with tempfile.TemporaryDirectory() as directory:
             board = pcbnew.BOARD()
             for index, (text, layer) in enumerate(
@@ -285,11 +295,12 @@ class FootprintGenerationTests(unittest.TestCase):
             for gerber in gerbers:
                 self.assertGreater(os.path.getsize(os.path.join(output, gerber)), 0)
 
-    @unittest.skipUnless(os.path.exists("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"), "requires KiCad CLI on macOS")
+    @unittest.skipUnless(_find_kicad_cli() is not None, "requires KiCad CLI")
     def test_studio_headers_export_all_supported_layer_gerbers(self):
         compatibility = KiCadCompatibility()
         vectorizer = TextVectorizer(TextGeometry().buzzard)
-        cli = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+        cli = _find_kicad_cli()
+        assert cli is not None
         with tempfile.TemporaryDirectory() as directory:
             board = pcbnew.BOARD()
             for index, (layer, _, _) in enumerate(self.layer_cases):

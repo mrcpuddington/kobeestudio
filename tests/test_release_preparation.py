@@ -108,12 +108,12 @@ class ReleasePreparationTests(unittest.TestCase):
             result = main(["--archive", str(self.archive), "--release-tag", "v1.5.20-beta.1",
                            "--upstream-metadata", str(upstream), "--output", str(output), "--verify-download"])
         self.assertEqual(1, result)
-        self.assertFalse(json.loads((output / "readiness.json").read_text())["public_archive_verified"])
+        self.assertFalse(json.loads((output / "readiness.json").read_text(encoding="utf-8"))["public_archive_verified"])
         self.assertTrue((output / "packages" / IDENTIFIER / "metadata.json").is_file())
 
     def test_generated_patch_applies_to_the_existing_metadata(self):
         upstream = self.root / "upstream.json"
-        upstream.write_text(json.dumps(self.upstream, indent=2) + "\n")
+        upstream.write_bytes((json.dumps(self.upstream, indent=2) + "\n").encode("utf-8"))
         output = self.root / "submission"
         self.assertEqual(0, main(["--archive", str(self.archive), "--release-tag", "v1.5.20-beta.1",
                                   "--upstream-metadata", str(upstream), "--output", str(output)]))
@@ -121,5 +121,5 @@ class ReleasePreparationTests(unittest.TestCase):
         target = checkout / "packages" / IDENTIFIER / "metadata.json"
         target.parent.mkdir(parents=True)
         target.write_bytes(upstream.read_bytes())
-        subprocess.run(["git", "apply", str(output / "metadata.patch")], cwd=checkout, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", str(output / "metadata.patch")], cwd=checkout, check=True, capture_output=True)
         self.assertEqual((output / "packages" / IDENTIFIER / "metadata.json").read_bytes(), target.read_bytes())

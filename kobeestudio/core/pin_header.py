@@ -23,7 +23,7 @@ from .composition import (
     TextObject,
     TypographyStyle,
 )
-from .shape_geometry import Polygon, ShapeGeometry, polygon_bounds, render_shape, shape_contour, transform_geometry
+from .shape_geometry import Polygon, ShapeGeometry, inset_polygon, polygon_bounds, render_shape, shape_contour, transform_geometry
 from .transforms import (
     BOTTOM_COPPER,
     FRONT_COPPER,
@@ -41,9 +41,11 @@ OPENING_MODES = ("none", "continuous", "individual")
 OPENING_SHAPES = ("pill", "rounded_rectangle", "rectangle")
 HEADER_PITCH_CHOICES = (
     "1.00 mm", "1.25 mm", "1.27 mm", "1.50 mm", "2.00 mm", "2.50 mm",
-    "2.54 mm", "3.50 mm", "3.81 mm", "5.00 mm", "5.08 mm", "Custom",
+    "2.54 mm", "3.00 mm", "3.50 mm", "3.81 mm", "3.96 mm", "4.20 mm",
+    "5.00 mm", "5.08 mm", "7.50 mm", "7.62 mm", "Custom",
 )
 PIN_LABEL_CLEARANCE_MM = 0.20
+PIN1_MARKER_CLEARANCE_MM = 0.10
 
 
 def maximum_pin_label_height(pitch_mm: float = 2.54) -> float:
@@ -407,6 +409,67 @@ def _circle(centre: Point, diameter: float, segments: int = 32) -> Polygon:
     )
 
 
+def _inside(point: Point, polygon: Polygon) -> bool:
+    inside = False
+    for index, start in enumerate(polygon):
+        end = polygon[(index + 1) % len(polygon)]
+        if (start.y > point.y) != (end.y > point.y):
+            crossing = start.x + (point.y - start.y) * (end.x - start.x) / (end.y - start.y)
+            if crossing > point.x:
+                inside = not inside
+    return inside
+
+
+def _pin1_marker(
+    spec: PinHeaderSpec,
+    pin1: Point,
+    label: Point,
+    label_size: Size,
+    outline: Polygon,
+    cross_size: float,
+) -> Polygon:
+    """Place the pin-1 triangle on the label edge without touching the label.
+
+    The enclosure size is a user-controlled dimension, so the marker adapts to
+    the free space: beside the label when it fits, otherwise next to it at the
+    pin-1 end, otherwise smaller.
+    """
+    horizontal = spec.orientation == "horizontal"
+    outward = -1.0 if spec.label_side in ("above", "left") else 1.0
+    towards_end = -1.0 if spec.pin1_end == "start" else 1.0
+    low, high = polygon_bounds((outline,))
+    if horizontal:
+        edge = low.y if outward < 0 else high.y
+        end = low.x if towards_end < 0 else high.x
+        row, label_cross = pin1.x, label.y
+    else:
+        edge = low.x if outward < 0 else high.x
+        end = low.y if towards_end < 0 else high.y
+        row, label_cross = pin1.y, label.x
+
+    size = min(0.4, cross_size * 0.2)
+    if size <= 0.05:
+        size = min(0.2, cross_size * 0.1)
+
+    def triangle(axis: float, extent: float) -> Polygon:
+        tip = edge - outward * extent * 0.15
+        base = edge - outward * extent
+        points = ((axis, tip), (axis - extent / 2.0, base), (axis + extent / 2.0, base))
+        return tuple(Point(a, c) if horizontal else Point(c, a) for a, c in points)
+
+    free = abs(edge - label_cross) - label_size.width / 2.0
+    if size + PIN1_MARKER_CLEARANCE_MM <= free:
+        return triangle(row, size)
+    for extent in (size, size * 0.75):
+        offset = label_size.height / 2.0 + PIN1_MARKER_CLEARANCE_MM + extent / 2.0
+        candidate = triangle(row + towards_end * offset, extent)
+        if (offset + extent / 2.0 <= abs(end - row)
+                and all(_inside(point, outline) for point in candidate)):
+            return candidate
+    # Nothing larger fits a tight or strongly rounded enclosure.
+    return triangle(row, min(size, max(0.15, free - PIN1_MARKER_CLEARANCE_MM)))
+
+
 def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> HeaderLayout:
     """Lay out one enclosure around a pin row and its aligned labels.
 
@@ -518,6 +581,13 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
         if negative_side
         else far_text_edge + label_outer_padding
     )
+    # An outline is drawn inside the enclosure edge. Reserve its full width so
+    # a thicker border grows outward instead of covering labels and openings.
+    border = 0.0 if spec.style.shape.filled else spec.style.shape.border_thickness_mm
+    axis_min -= border
+    axis_max += border
+    cross_min -= border
+    cross_max += border
     # A fixed cross-axis rail dimension makes a predictable block around a
     # connector.  The free room is intentionally placed between connector and
     # text so the labels remain aligned at the outer edge (right-aligned for
@@ -526,10 +596,10 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
     if spec.rail_cross_size_mm > natural_cross_size:
         if negative_side:
             cross_min = cross_max - spec.rail_cross_size_mm
-            far_text_edge = cross_min + label_outer_padding
+            far_text_edge = cross_min + border + label_outer_padding
         else:
             cross_max = cross_min + spec.rail_cross_size_mm
-            far_text_edge = cross_max - label_outer_padding
+            far_text_edge = cross_max - border - label_outer_padding
     cross_size = max(0.001, cross_max - cross_min)
     axis_centre = (axis_min + axis_max) / 2.0
     axis_size = max(0.001, axis_max - axis_min)
@@ -654,38 +724,11 @@ def layout_pin_header(spec: PinHeaderSpec, label_sizes: Sequence[Size]) -> Heade
         translation=keepout_centre,
     )
     connector_keepout = keepout_geometry.regions[0].outer
-    marker = None
-    if spec.pin1_marker:
-        marker_size = min(0.4, cross_size * 0.2)
-        if marker_size <= 0.05:
-            marker_size = min(0.2, cross_size * 0.1)
-        edge_inset = marker_size * 0.15
-        half = marker_size / 2.0
-        pin1 = pin_centres[0]
-        if spec.label_side == "above":
-            marker = (
-                Point(pin1.x, rail_min.y + edge_inset),
-                Point(pin1.x - half, rail_min.y + marker_size),
-                Point(pin1.x + half, rail_min.y + marker_size),
-            )
-        elif spec.label_side == "below":
-            marker = (
-                Point(pin1.x, rail_max.y - edge_inset),
-                Point(pin1.x - half, rail_max.y - marker_size),
-                Point(pin1.x + half, rail_max.y - marker_size),
-            )
-        elif spec.label_side == "left":
-            marker = (
-                Point(rail_min.x + edge_inset, pin1.y),
-                Point(rail_min.x + marker_size, pin1.y - half),
-                Point(rail_min.x + marker_size, pin1.y + half),
-            )
-        else:
-            marker = (
-                Point(rail_max.x - edge_inset, pin1.y),
-                Point(rail_max.x - marker_size, pin1.y - half),
-                Point(rail_max.x - marker_size, pin1.y + half),
-            )
+    # The marker sits inside the border, not underneath it.
+    marker_outline = inset_polygon(rail.regions[0].outer, border) or rail.regions[0].outer
+    marker = _pin1_marker(
+        spec, pin_centres[0], label_centres[0], sizes[0], marker_outline, cross_size - 2.0 * border
+    ) if spec.pin1_marker else None
 
     return HeaderLayout(
         spec=spec,

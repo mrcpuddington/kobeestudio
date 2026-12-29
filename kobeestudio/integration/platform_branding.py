@@ -36,6 +36,33 @@ def configure_process_identity(
         return False
 
 
+def configure_display_scaling(
+    platform_name: Optional[str] = None,
+    user32: Optional[Any] = None,
+) -> bool:
+    """Keep text sharp when Windows scales the display above 100%.
+
+    KiCad's Python does not declare any scaling support, so Windows would
+    enlarge a picture of the finished window. The GDI-scaled mode draws text
+    and lines again at the real size while the layout keeps its 96 DPI units.
+    It must be chosen before the process creates a window.
+    """
+    platform_name = platform_name or sys.platform
+    if not platform_name.startswith("win"):
+        return False
+
+    unaware_gdi_scaled = ctypes.c_void_p(-5)
+    try:
+        user32 = user32 or ctypes.windll.user32
+        setter = user32.SetProcessDpiAwarenessContext
+        if hasattr(setter, "argtypes"):
+            setter.argtypes = [ctypes.c_void_p]
+            setter.restype = ctypes.c_int
+        return bool(setter(unaware_gdi_scaled))
+    except (AttributeError, OSError):
+        return False
+
+
 def configure_application_branding(
     app: Any,
     icon_path: Path,
@@ -83,6 +110,75 @@ def configure_window_branding(window: Any, icon_path: Path, wx_module: Any) -> b
         window.SetIcon(icon)
         return True
     except (AttributeError, OSError):
+        return False
+
+
+def allow_foreground(process_id: int) -> bool:
+    """Let another Kobee process bring its window to the front on Windows.
+
+    Windows only lets the program the user just clicked do this. The toolbar
+    click starts a new process, so it hands that right to the open window.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_ulong(int(process_id))))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _focus_x11_window(handle: int) -> bool:
+    """Focus an X11 window as of now.
+
+    A desktop ignores a request dated before the last click in another
+    program, which is how a window that opens without a click is dated.
+    """
+    try:
+        gdk = ctypes.CDLL("libgdk-3.so.0")
+        gdk.gdk_display_get_default.restype = ctypes.c_void_p
+        gdk.gdk_display_get_name.argtypes = [ctypes.c_void_p]
+        gdk.gdk_display_get_name.restype = ctypes.c_char_p
+        display = gdk.gdk_display_get_default()
+        if not handle or not display or (gdk.gdk_display_get_name(display) or b"").startswith(b"wayland"):
+            return False
+        gdk.gdk_x11_window_lookup_for_display.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        gdk.gdk_x11_window_lookup_for_display.restype = ctypes.c_void_p
+        window = gdk.gdk_x11_window_lookup_for_display(display, int(handle))
+        if not window:
+            return False
+        gdk.gdk_x11_get_server_time.argtypes = [ctypes.c_void_p]
+        gdk.gdk_x11_get_server_time.restype = ctypes.c_uint32
+        gdk.gdk_window_focus.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        gdk.gdk_window_focus.restype = None
+        gdk.gdk_window_focus(window, gdk.gdk_x11_get_server_time(window))
+        return True
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def raise_window(handle: int) -> bool:
+    """Bring one of this process's windows in front of KiCad.
+
+    Without the foreground right Windows only flashes the taskbar button.
+    Making the window topmost for a moment puts it in front even then, and it
+    does not stay above other programs afterwards.
+    """
+    if sys.platform.startswith("linux"):
+        return _focus_x11_window(handle)
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        window = ctypes.c_void_p(int(handle))
+        keep_place = 0x0001 | 0x0002 | 0x0010  # no size, no move, no activate
+        for position in (-1, -2):  # topmost, then normal again
+            user32.SetWindowPos(window, ctypes.c_void_p(position), 0, 0, 0, 0, keep_place)
+        user32.SetForegroundWindow(window)
+        # The window is in front either way, so its taskbar button need not
+        # keep flashing for attention.
+        user32.FlashWindow(window, False)
+        return True
+    except (AttributeError, OSError, TypeError, ValueError):
         return False
 
 

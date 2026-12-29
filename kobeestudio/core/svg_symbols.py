@@ -557,7 +557,10 @@ def svg_polygons_from_root(root: ET.Element, allow_strokes: bool = False) -> Tup
         for child in element:
             visit(child, matrix, fill, from_reference)
 
-    visit(root, _IDENTITY, "black")
+    try:
+        visit(root, _IDENTITY, "black")
+    except IndexError as error:
+        raise ValueError("SVG contains an incomplete path or shape") from error
     if not polygons:
         raise ValueError("SVG symbol contains no supported filled geometry")
     return tuple(polygons)
@@ -688,6 +691,9 @@ class SymbolCatalog:
         try:
             return self._by_key[(asset_id, _slug(variant, "variant"))]
         except KeyError:
+            if str(asset_id).startswith("custom."):
+                # The generated id means nothing to the user.
+                raise ValueError("The uploaded symbol used here is no longer in your library. Choose another symbol.")
             raise ValueError("Unknown SVG symbol variant: {} {}".format(asset_id, variant))
 
     def variants(self, asset_id: str) -> Tuple[SymbolAsset, ...]:

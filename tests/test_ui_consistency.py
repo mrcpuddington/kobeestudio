@@ -47,3 +47,17 @@ class UiConsistencyTests(unittest.TestCase):
                 finally:
                     dialog.Destroy()
                     wx.Yield()
+
+    def test_closing_the_editor_never_restarts_its_preview_timer(self):
+        # Destroy resizes the preview after the timers were stopped. A timer
+        # started then fires into a deleted canvas and crashes the process.
+        with tempfile.TemporaryDirectory() as directory:
+            dialog = StudioEditorDialog(None, str(Path(directory) / "config.json"), TextGeometry().buzzard, lambda *_: None)
+            dialog.SetSize(wx.Size(760, 600))
+            dialog.Layout()
+            dialog._stop_background()
+            dialog.preview.SendSizeEvent()
+            running = dialog.preview._size_timer.IsRunning()
+            dialog.Destroy()
+            wx.Yield()
+        self.assertFalse(running)

@@ -319,7 +319,7 @@ class IpcMigrationTests(unittest.TestCase):
     def test_connector_prefill_uses_numbered_pad_geometry_and_net_names(self):
         from kipy.board_types import FootprintInstance, Pad
         from kipy.geometry import Vector2
-        from kipy.proto.board.board_types_pb2 import BL_B_Cu, BL_F_Cu
+        from kipy.proto.board.board_types_pb2 import BL_B_Cu, BL_F_Cu, PSS_OVAL, PSS_RECTANGLE
 
         connector = FootprintInstance()
         connector.definition.id.library = "Connector_PinHeader_2.54mm"
@@ -339,6 +339,16 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual(3.2, settings["HeaderCustomPitchCtrl"])
         self.assertEqual("Horizontal", settings["HeaderOrientationChoice"])
         self.assertEqual("End", settings["HeaderPin1Choice"])
+        self.assertEqual(2.0, settings["HeaderPadClearanceCtrl"])
+        # The opening clears pads wider than the usual 2 mm.
+        copper = connector.definition.pads[1].padstack.copper_layers[0]
+        copper.size = Vector2.from_xy_mm(1.5, 2.6)
+        copper.shape = PSS_OVAL
+        self.assertEqual(2.8, connector_prefill([connector])["HeaderPadClearanceCtrl"])
+        # Square corners reach further than the sides: 1.7 * sqrt(2) + 0.2.
+        copper.size = Vector2.from_xy_mm(1.7, 1.7)
+        copper.shape = PSS_RECTANGLE
+        self.assertEqual(2.61, connector_prefill([connector])["HeaderPadClearanceCtrl"])
         connector.layer = BL_B_Cu
         self.assertEqual("Start", connector_prefill([connector])["HeaderPin1Choice"])
         self.assertIsNone(connector_prefill([connector, connector]))
@@ -406,13 +416,13 @@ class IpcMigrationTests(unittest.TestCase):
             "ipc_plugin/kobeestudio_ipc.py",
         ):
             with self.subTest(entrypoint=relative_path):
-                source = (ROOT / relative_path).read_text()
+                source = (ROOT / relative_path).read_text(encoding="utf-8")
                 self.assertIn("ui.editor_v2 import MainDialog", source)
                 self.assertIn("KOBEE_USE_LEGACY_EDITOR", source)
 
     def test_ui2_editor_owns_its_layout_and_caches_preview_geometry(self):
-        source = (ROOT / "kobeestudio/ui/editor_v2.py").read_text()
-        themed_source = (ROOT / "kobeestudio/ui/themed_controls.py").read_text()
+        source = (ROOT / "kobeestudio/ui/editor_v2.py").read_text(encoding="utf-8")
+        themed_source = (ROOT / "kobeestudio/ui/themed_controls.py").read_text(encoding="utf-8")
         from kobeestudio.ui.editor_v2 import StudioEditorDialog
         import wx
         self.assertTrue(issubclass(StudioEditorDialog, wx.Dialog))
@@ -446,23 +456,19 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertIn("self.content.ShowScrollbars(never, never)", source)
         self.assertNotIn("self.columns_sizer.SetItemProportion", source)
         self.assertIn("right_column_item.SetProportion", source)
-        self.assertIn("field_label.Wrap(92)", source)
         self.assertIn("workspace.Add(self.pages, 1", source)
         self.assertIn("workspace.Add(preview_panel, 1", source)
         self.assertIn('return "Container"', source)
         self.assertIn("ThemedCheckBox", source)
         self.assertIn("_kobee_auto_value_resolver", source)
-        self.assertIn("preview_controls = wx.BoxSizer(wx.VERTICAL)", source)
-        self.assertIn("preview_layer_row = wx.BoxSizer(wx.HORIZONTAL)", source)
-        self.assertIn("preview_zoom_row = wx.BoxSizer(wx.HORIZONTAL)", source)
+        self.assertIn("def _on_preview_bar_size", source)
         self.assertIn("style |= wx.TE_MULTILINE | wx.VSCROLL", source)
         self.assertNotIn('self.editor.ShowScrollbars(never, never)', source)
         self.assertIn("control.ShowEnd()", source)
         self.assertIn("payload.SetMaxLength(48)", source)
         self.assertIn("caption.SetMaxLength(32)", source)
         self.assertIn("readable_text.SetMaxLength(96)", source)
-        self.assertIn("class BrandedHeader(wx.Panel):", source)
-        self.assertIn("icon=family", source)
+        self.assertIn("class BrandedHeader(SurfacePanel):", source)
         self.assertIn('("labels", "Standard", "Label")', source)
         self.assertIn('("labels", "Variables", "Label")', source)
         labels = [
@@ -485,8 +491,7 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertIn('"Below text"', source)
         self.assertIn('"Remove designators"', source)
         self.assertIn('"Remove silkscreen"', source)
-        self.assertIn('"RemoveDesignatorBefore.png"', source)
-        self.assertIn('"RemoveSilkscreenAfter.png"', source)
+        self.assertIn("class CleanupPicture(wx.Panel):", source)
         for filename in (
             "RemoveDesignatorBefore.png", "RemoveDesignatorAfter.png",
             "RemoveSilkscreenBefore.png", "RemoveSilkscreenAfter.png",
@@ -504,32 +509,31 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertIn("self.Freeze()", source)
         self.assertIn("self.request_preview()", source)
         self.assertIn("wx.CallAfter(self._apply_scheduled_layout)", source)
-        self.assertIn("def DoGetBestSize(self):", source)
+        self.assertIn("def DoGetBestSize(self):", themed_source)
         self.assertIn("# which squeezes this final action row down to a thin, unusable strip.", source)
         self.assertIn("callback=self._choose_preset", source)
         self.assertIn("callback=self._choose_icon", source)
         self.assertIn('"Settings",', source)
-        settings_source = (ROOT / "kobeestudio/ui/settings_dialog.py").read_text()
+        settings_source = (ROOT / "kobeestudio/ui/settings_dialog.py").read_text(encoding="utf-8")
         from kobeestudio.ui.settings_dialog import SettingsDialog
         self.assertTrue(issubclass(SettingsDialog, wx.Dialog))
         self.assertIn("Include unsaved settings", settings_source)
         self.assertIn("Save and back up", settings_source)
         self.assertIn("def _preferences_from_controls", settings_source)
-        self.assertIn('label="Search available families"', settings_source)
-        self.assertIn('label="Likely to include Ω / math symbols (Google tags)"', settings_source)
+        self.assertIn('Family name', settings_source)
+        self.assertIn('Likely to include Ω / math symbols', settings_source)
         self.assertIn('self.SetMinSize(wx.Size(-1, 86))', settings_source)
         self.assertIn("SymbolAssetId", source)
         self.assertIn("MEASUREMENT_SETTING_KEYS", source)
         self.assertIn("wx.CallAfter(self.callback, None)", source)
         self.assertIn("def _update_card_layout", source)
         self.assertIn("bind_numeric_mousewheel_guard(self)", themed_source)
-        self.assertIn("def _bind_numeric_mousewheel_guards", (ROOT / "kobeestudio/ui/main_dialog.py").read_text())
-        self.assertIn('("Label", "Label + symbol", "Symbol only"), "Label", rows=2', source)
-        self.assertIn('title.replace("&", "and").upper()', source)
+        self.assertIn("def _bind_numeric_mousewheel_guards", (ROOT / "kobeestudio/ui/main_dialog.py").read_text(encoding="utf-8"))
+        self.assertIn('("Label", "Label + symbol", "Symbol only"), "Label"', source)
         self.assertNotIn('control.SetBackgroundColour(_palette()["active"])', source)
 
     def test_every_geometry_control_is_connected_to_live_preview(self):
-        source = (ROOT / "kobeestudio/ui/main_dialog.py").read_text()
+        source = (ROOT / "kobeestudio/ui/main_dialog.py").read_text(encoding="utf-8")
         bindings = source.split("def _bind_live_artwork_controls", 1)[1].split(
             "def _on_live_artwork_changed", 1
         )[0]
@@ -575,7 +579,7 @@ class IpcMigrationTests(unittest.TestCase):
                 self.assertIn(control, bindings)
 
     def test_manifest_declares_supported_ipc_runtime(self):
-        manifest = json.loads((ROOT / "ipc_plugin/plugin.json").read_text())
+        manifest = json.loads((ROOT / "ipc_plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual("https://go.kicad.org/api/schemas/v1", manifest["$schema"])
         self.assertEqual(
             "com.github.mrcpuddington.kobeestudio",
@@ -611,27 +615,47 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertGreaterEqual(app_icon_size[0], 1024)
         self.assertEqual(app_icon_size[0], app_icon_size[1])
 
+    def test_every_icon_is_the_blue_kobee_mark(self):
+        from PIL import Image
+
+        icons = [
+            ROOT / "ipc_plugin/kobee-toolbar-24.png",
+            ROOT / "ipc_plugin/kobee-toolbar-48.png",
+            ROOT / "pcm/resources/icon.png",
+        ] + sorted((ROOT / "kobeestudio/resources").glob("kobee-*.png"))
+        self.assertEqual(6, len(icons))
+        for path in icons:
+            with self.subTest(icon=path.name), Image.open(path) as image:
+                size = image.width
+                pixels = image.convert("RGBA")
+                self.assertEqual((43, 80, 224, 255), pixels.getpixel((size // 2, size // 2)))
+                self.assertEqual((255, 255, 255, 255), pixels.getpixel((size // 4, size // 4)))
+                self.assertEqual(0, pixels.getpixel((0, 0))[3])
+
     def test_pcm_metadata_matches_ipc_manifest_and_catalog_icon_rules(self):
-        manifest = json.loads((ROOT / "ipc_plugin/plugin.json").read_text())
-        metadata = json.loads((ROOT / "pcm/metadata_template.json").read_text())
+        manifest = json.loads((ROOT / "ipc_plugin/plugin.json").read_text(encoding="utf-8"))
+        metadata = json.loads((ROOT / "pcm/metadata_template.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["identifier"], metadata["identifier"])
         self.assertEqual("ipc", metadata["versions"][0]["runtime"])
         self.assertEqual(__version__, metadata["versions"][0]["version"])
-        self.assertEqual("testing", metadata["versions"][0]["status"])
+        self.assertEqual("stable", metadata["versions"][0]["status"])
         icon_data = (ROOT / "pcm/resources/icon.png").read_bytes()
         self.assertEqual(b"\x89PNG\r\n\x1a\n", icon_data[:8])
         self.assertEqual((64, 64), struct.unpack(">II", icon_data[16:24]))
 
     def test_ipc_requirements_use_kicad_bundled_wxpython(self):
-        requirements = (ROOT / "ipc_plugin/requirements.txt").read_text()
+        requirements = (ROOT / "ipc_plugin/requirements.txt").read_text(encoding="utf-8")
         self.assertIn("kicad-python", requirements)
         self.assertIn("Pillow", requirements)
         self.assertIn("Brotli", requirements)
         self.assertIn("certifi", requirements)
-        self.assertNotIn("wxPython", requirements)
+        # Bundled wxPython satisfies this. It only installs a copy for macOS
+        # interpreters without one (issue #38), never on Linux or Windows.
+        wx_lines = [line for line in requirements.splitlines() if line.startswith("wxPython")]
+        self.assertEqual(['wxPython>=4.2,<5; sys_platform == "darwin"'], wx_lines)
 
     def test_pcm_builder_places_ipc_manifest_in_plugin_subdirectory(self):
-        source = (ROOT / "pcm/build.py").read_text()
+        source = (ROOT / "pcm/build.py").read_text(encoding="utf-8")
         self.assertIn('PLUGIN_DIR = PLUGINS / "com.github.mrcpuddington.kobeestudio"', source)
         self.assertIn('PLUGIN_DIR / filename', source)
         self.assertIn('"plugin.json"', source)
@@ -645,24 +669,24 @@ class IpcMigrationTests(unittest.TestCase):
         scroller made a text-height spinner edit capable of reaching an
         invalid ownership assertion.
         """
-        source = (ROOT / "kobeestudio/ui/main_dialog.py").read_text()
+        source = (ROOT / "kobeestudio/ui/main_dialog.py").read_text(encoding="utf-8")
         self.assertIn("settings_content = wx.Panel(scroller)", source)
         self.assertIn("settings_content.SetSizer(legacy_root)", source)
         self.assertIn("scroller_sizer.Add(settings_content", source)
         self.assertNotIn("scroller.SetSizer(legacy_root)", source)
 
     def test_new_numeric_dialogs_and_custom_pitch_keep_wheel_and_unit_guards(self):
-        editor = (ROOT / "kobeestudio/ui/editor_v2.py").read_text()
-        settings = (ROOT / "kobeestudio/ui/settings_dialog.py").read_text()
+        editor = (ROOT / "kobeestudio/ui/editor_v2.py").read_text(encoding="utf-8")
+        settings = (ROOT / "kobeestudio/ui/settings_dialog.py").read_text(encoding="utf-8")
         self.assertIn('"HeaderCustomPitchCtrl",', editor)
         self.assertIn("custom_pitch.Bind(wx.EVT_TEXT, self._on_header_custom_pitch_changed)", editor)
         self.assertIn("Maximum label height at", editor)
         self.assertNotIn("wx.SpinCtrlDouble(self, min=0.1, max=1000", settings)
-        self.assertIn("ThemedSpinCtrlDouble(self, min=0.1, max=1000", settings)
+        self.assertIn('self.width = size("width", 0.1, 0.1)', settings)
 
     def test_designator_action_uses_main_window_controls_and_live_preview(self):
-        source = (ROOT / "kobeestudio/ui/editor_v2.py").read_text()
-        entry = (ROOT / "ipc_plugin/kobeestudio_ipc.py").read_text()
+        source = (ROOT / "kobeestudio/ui/editor_v2.py").read_text(encoding="utf-8")
+        entry = (ROOT / "ipc_plugin/kobeestudio_ipc.py").read_text(encoding="utf-8")
         self.assertIn('"DesignatorScopeChoice"', source)
         self.assertIn('"Preview reference"', source)
         self.assertIn("self.prepare_designators()", source)
@@ -706,7 +730,7 @@ class IpcMigrationTests(unittest.TestCase):
             IpcSession.connect(environ={}, client_factory=_Client)
 
     def test_each_plugin_process_has_a_unique_ipc_commit_identity(self):
-        self.assertEqual("Kobee Studio (1234)", unique_client_name(process_id=1234))
+        self.assertRegex(unique_client_name(process_id=1234), r"^Kobee Studio \(1234-[0-9a-f]{8}\)$")
         self.assertNotEqual(
             unique_client_name(process_id=1234),
             unique_client_name(process_id=5678),
@@ -767,7 +791,6 @@ class IpcMigrationTests(unittest.TestCase):
                     session.board.commit,
                     "Place Kobee Studio artwork",
                 ),
-                ("select", placed),
             ],
             session.board.messages,
         )
@@ -788,6 +811,7 @@ class IpcMigrationTests(unittest.TestCase):
             definition_id="existing-definition-id",
             locked=True,
         )
+        session.board.get_items_by_id = lambda _ids: [old]
         placed = _MinimalPlacement(session).place(
             artwork,
             {"format": "kobee-studio-composition", "legacy_settings": {}},
@@ -814,6 +838,7 @@ class IpcMigrationTests(unittest.TestCase):
             definition_id="existing-variable-definition",
             locked=True,
         )
+        session.board.get_items_by_id = lambda _ids: [old]
         placement = _MinimalPlacement(session)
         placement.build_variable_footprint = lambda *_args, **_kwargs: _PlacedFootprint()
         placed = placement.place_variable_text(
@@ -1166,6 +1191,13 @@ class IpcMigrationTests(unittest.TestCase):
         self.assertEqual("${KOBEE_REVISION}", texts[0].value)
         # One outlined polygon + one native text item + Kobee metadata.
         self.assertEqual(3, len(footprint.definition.items))
+        # The outline stays inside the size shown in the preview.
+        outline = footprint.definition.shapes[0].polygons[0].outline
+        xs = [node.point.x for node in outline]
+        ys = [node.point.y for node in outline]
+        stroke = 0.25
+        self.assertAlmostEqual(14.0, (max(xs) - min(xs)) / 1e6 + stroke, delta=0.01)
+        self.assertAlmostEqual(4.0, (max(ys) - min(ys)) / 1e6 + stroke, delta=0.01)
 
     @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
     def test_real_kicad_python_wrappers_build_an_ipc_footprint(self):
@@ -1210,6 +1242,46 @@ class IpcMigrationTests(unittest.TestCase):
         # One polygon for every target plus the metadata field.
         self.assertEqual(4, len(footprint.definition.items))
         self.assertEqual(METADATA_FIELD_NAME, footprint.definition.items[-1].name)
+
+    def test_ipc_entrypoint_appends_base_site_packages_when_wx_missing_in_venv(self):
+        import builtins
+        import sys
+        import types
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("test_kobee_ipc_mod", ROOT / "ipc_plugin/kobeestudio_ipc.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fake_wx = types.ModuleType("wx")
+        real_import = builtins.__import__
+        attempts = []
+
+        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "wx":
+                attempts.append(list(sys.path))
+                if "/fake/dist-packages" not in sys.path:
+                    raise ModuleNotFoundError("No module named 'wx'", name="wx")
+                return fake_wx
+            return real_import(name, globals, locals, fromlist, level)
+
+        saved_path = list(sys.path)
+        saved_wx = sys.modules.pop("wx", None)
+        try:
+            with (
+                mock.patch.object(sys, "prefix", "/tmp/kobee-venv"),
+                mock.patch.object(sys, "base_prefix", "/usr"),
+                mock.patch.object(module, "_base_site_packages", return_value=["/fake/dist-packages"]),
+                mock.patch.object(builtins, "__import__", side_effect=fake_import),
+            ):
+                loaded = module._ensure_wx()
+                self.assertIs(fake_wx, loaded)
+                self.assertEqual(2, len(attempts))
+                self.assertEqual("/fake/dist-packages", sys.path[-1])
+        finally:
+            sys.path[:] = saved_path
+            if saved_wx is not None:
+                sys.modules["wx"] = saved_wx
 
 
 if __name__ == "__main__":

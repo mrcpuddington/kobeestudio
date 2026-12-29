@@ -12,10 +12,13 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+
+from ..integration.platform_branding import allow_foreground
 
 
 class StudioWindowSingleton:
@@ -41,10 +44,32 @@ class StudioWindowSingleton:
             value = int(pid)
             if value <= 0:
                 return False
+            if sys.platform == "win32":
+                return StudioWindowSingleton._windows_process_is_alive(value)
             os.kill(value, 0)
         except (TypeError, ValueError, OSError):
             return False
         return True
+
+    @staticmethod
+    def _windows_process_is_alive(pid: int) -> bool:
+        # os.kill(pid, 0) is not a probe on Windows: signal 0 is CTRL_C_EVENT.
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+        kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        query_limited_information, access_denied, still_active = 0x1000, 5, 259
+        handle = kernel32.OpenProcess(query_limited_information, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == access_denied
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
 
     def _read_metadata(self) -> Optional[dict]:
         try:
@@ -60,6 +85,7 @@ class StudioWindowSingleton:
             token = str(metadata["token"])
             if not 1 <= port <= 65535 or not token:
                 return False
+            allow_foreground(metadata.get("pid", 0))
             with socket.create_connection(("127.0.0.1", port), timeout=0.25) as client:
                 client.sendall((token + "\n").encode("ascii"))
             return True
@@ -86,6 +112,11 @@ class StudioWindowSingleton:
                         str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
                     )
                 except FileExistsError:
+                    # Another process is writing it, or was stopped before it
+                    # finished. Wait briefly, then replace an unreadable file.
+                    if time.monotonic() >= deadline:
+                        self._remove_stale_metadata()
+                    time.sleep(0.05)
                     continue
                 try:
                     self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date
+from datetime import date, datetime
 from dataclasses import replace
 
 import wx
@@ -22,22 +22,33 @@ from ..core.project_data import (
     generated_variables,
     merge_kicad_variables,
 )
-from .themed_controls import ThemedActionButton, ThemedChoice, ThemedListBox
-from .theme import apply_native_theme, is_dark_mode
+from .dialogs import ListPrompt, message_box
+from .themed_controls import (
+    FieldFlow, FieldFocusScroll, SurfacePanel, ThemedActionButton, ThemedCheckBox, ThemedChoice, ThemedListBox, ThemedTextField,
+    add_dialog_footer, set_wrapped_label, styled_text,
+)
+from .theme import apply_native_theme, design_colours, ui_font
 
 
 def _theme_rebuilt_controls(page):
     """Reapply colours after replacing native fields, including on Cocoa."""
-    dark = is_dark_mode(wx)
-    palette = {
-        "surface": wx.Colour(28, 27, 25) if dark else wx.Colour(238, 238, 235),
-        "active": wx.Colour(71, 66, 58) if dark else wx.Colour(255, 255, 253),
-        "text": wx.Colour(245, 242, 236) if dark else wx.Colour(34, 33, 30),
-    }
+    colours = design_colours(wx)
+    palette = {"surface": colours["panel"], "active": colours["field"], "text": colours["text"]}
     page.SetBackgroundColour(palette["surface"])
     page.SetForegroundColour(palette["text"])
     apply_native_theme(page, wx, palette)
     page.Refresh(False)
+
+
+def _readable_time(value):
+    """Show a stored UTC timestamp as a short date and time."""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return "{} {}".format(moment.day, moment.strftime("%b %Y, %H:%M"))
 
 
 def _field_value(control, field):
@@ -48,18 +59,12 @@ def _field_value(control, field):
 
 def _control(parent, field, value):
     if field.field_type == "checkbox":
-        control = wx.CheckBox(parent, label="Enabled")
-        control.SetValue(bool(value))
-        return control
+        return ThemedCheckBox(parent, label="Enabled", value=bool(value))
     if field.field_type == "choice":
         control = ThemedChoice(parent, choices=field.choices)
         control.SetStringSelection(str(value))
         return control
-    style = wx.TE_MULTILINE if field.field_type == "multiline" else wx.TE_PROCESS_ENTER
-    control = wx.TextCtrl(parent, value=str(value), style=style)
-    if field.field_type == "multiline":
-        control.SetMinSize(wx.Size(-1, 70))
-    return control
+    return ThemedTextField(parent, value=value, multiline=field.field_type == "multiline")
 
 
 class FieldDefinitionDialog(wx.Dialog):
@@ -70,25 +75,24 @@ class FieldDefinitionDialog(wx.Dialog):
         self.scope = scope
         self.reusable = reusable
         root = wx.BoxSizer(wx.VERTICAL)
-        grid = wx.FlexGridSizer(0, 2, 8, 10); grid.AddGrowableCol(1)
-        root.Add(grid, 1, wx.EXPAND | wx.ALL, 14)
-        grid.Add(wx.StaticText(self, label="Label"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.label = wx.TextCtrl(self); grid.Add(self.label, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="KiCad key"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.key = wx.TextCtrl(self); grid.Add(self.key, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Type"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.field_type = wx.Choice(self, choices=FIELD_TYPES); self.field_type.SetStringSelection("text")
-        grid.Add(self.field_type, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Choices"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.choices = wx.TextCtrl(self); self.choices.SetHint("Comma-separated; only for choice fields")
-        grid.Add(self.choices, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Default value"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.default_value = wx.TextCtrl(self); grid.Add(self.default_value, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Help text"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.help_text = wx.TextCtrl(self); grid.Add(self.help_text, 1, wx.EXPAND)
-        note = wx.StaticText(self, label="Reusable fields automatically appear in every project. Values remain local to each project.")
-        note.Wrap(420); root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        buttons = self.CreateSeparatedButtonSizer(wx.OK | wx.CANCEL); root.Add(buttons, 0, wx.EXPAND | wx.ALL, 10)
+        grid = FieldFlow()
+        root.Add(grid, 0, wx.EXPAND | wx.ALL, 20)
+        self.label = ThemedTextField(self)
+        grid.add_field(styled_text(self, "Label", "muted", 0.93), self.label)
+        self.key = ThemedTextField(self)
+        grid.add_field(styled_text(self, "KiCad key", "muted", 0.93), self.key)
+        self.field_type = ThemedChoice(self, choices=FIELD_TYPES); self.field_type.SetStringSelection("text")
+        grid.add_field(styled_text(self, "Type", "muted", 0.93), self.field_type)
+        self.choices = ThemedTextField(self); self.choices.SetDescriptiveText("Comma-separated")
+        grid.add_field(styled_text(self, "Choices", "muted", 0.93), self.choices)
+        self.default_value = ThemedTextField(self)
+        grid.add_field(styled_text(self, "Default value", "muted", 0.93), self.default_value)
+        self.help_text = ThemedTextField(self)
+        grid.add_field(styled_text(self, "Help text", "muted", 0.93), self.help_text, wide=True)
+        note = styled_text(self, "Reusable fields automatically appear in every project. Values remain local to each project.", "muted", 0.93)
+        note.Wrap(420); root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        root.SetMinSize(wx.Size(460, -1))
+        add_dialog_footer(self, root, "Add field")
         self.SetSizerAndFit(root); self.SetMinSize(wx.Size(440, -1))
         _theme_rebuilt_controls(self)
         self._key_touched = False
@@ -116,7 +120,7 @@ class FieldDefinitionDialog(wx.Dialog):
         )
 
 
-class ProjectDataPage(wx.ScrolledWindow):
+class ProjectDataPage(FieldFocusScroll, wx.ScrolledWindow):
     """A non-artwork main page backed by the Project Data core model."""
 
     family = "project_data"
@@ -127,60 +131,124 @@ class ProjectDataPage(wx.ScrolledWindow):
         self.SetScrollRate(0, 12)
         self.root = wx.BoxSizer(wx.VERTICAL); self.SetSizer(self.root)
         self.project_data = ProjectData.empty(); self.catalog = ProjectDataCatalog.empty()
-        self.controls = {}; self.history = None; self.status = None; self._adoption_checked = False; self._dirty = False
+        self.controls = {}; self.history = None; self._adoption_checked = False; self._dirty = False
+        self.usable = False; self.status = ""; self._columns = None; self._notes = []
+        self.Bind(wx.EVT_SIZE, self._on_size)
         self.reload(editor.project_data, editor.project_data_catalog)
 
     def set_measurement_unit(self, unit):
         return None
 
+    def _on_size(self, event):
+        self._schedule_layout()
+        event.Skip()
+
     def _schedule_layout(self, **kwargs):
-        self.FitInside(); self.Layout()
+        """Fit the columns, wrapped notes and scroll range to the page width."""
+        width = self.GetClientSize().width
+        if width <= 0:
+            return
+        side_by_side = width >= 860
+        if self._columns is not None:
+            self._columns.SetOrientation(wx.HORIZONTAL if side_by_side else wx.VERTICAL)
+        for note, text, full_width in self._notes:
+            available = width if full_width or not side_by_side else width // 2
+            set_wrapped_label(note, text, max(200, available - 48))
+        # Fields only know their height once their column has a width.
+        self.SetVirtualSize(wx.Size(width, max(1, self.GetVirtualSize().height)))
+        self.Layout()
+        self.FitInside()
+        self.Layout()
+
+    def _note(self, text, colour="muted", full_width=False):
+        note = styled_text(self, text, colour, 0.93)
+        self._notes.append((note, text, full_width))
+        return note
+
+    def _set_status(self, text):
+        """Show progress beside the save and sync buttons in the footer."""
+        self.status = text
+        update = getattr(self.editor, "update_project_actions", None)
+        if update is not None:
+            update(text)
 
     def reload(self, project_data, catalog):
         self.project_data, self.catalog = project_data, catalog
+        self._columns = None; self._notes = []; self.usable = False
         self.root.Clear(True); self.controls = {}
         self._dirty = False
-        heading = wx.StaticText(self, label="Project Data")
-        font = heading.GetFont().Bold(); font.SetPointSize(font.GetPointSize() + 4); heading.SetFont(font)
-        self.root.Add(heading, 0, wx.ALL, 14)
-        detail = wx.StaticText(self, label="Store project metadata and revision checkpoints, then explicitly sync their ${KOBEE_*} values to KiCad.")
-        detail.Wrap(700); self.root.Add(detail, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
         if self.editor.project_path is None:
-            warning = wx.StaticText(self, label="Save the active board as a KiCad project before using Project Data.")
-            self.root.Add(warning, 0, wx.ALL, 14); self._finish_rebuild(); return
+            self._message("Save the active board as a KiCad project before using Project Data.")
+            return
         if self.editor.project_data_recovery_error:
-            warning = wx.StaticText(
-                self,
-                label="Kobee could not safely read {}. No data will be overwritten until you explicitly back it up and start a new record.\n\n{}".format(
+            self._message(
+                "Kobee could not safely read {}. No data will be overwritten until you explicitly back it up and start a new record.\n\n{}".format(
                     self.editor.project_data_store.path, self.editor.project_data_recovery_error,
                 ),
+                ThemedActionButton(self, "Back up unreadable record and start new…", self._recover_bad_record, primary=True),
             )
-            warning.Wrap(720); self.root.Add(warning, 0, wx.ALL, 14)
-            self.root.Add(ThemedActionButton(self, "Back up unreadable record and start new…", self._recover_bad_record, primary=True), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-            self._finish_rebuild(); return
-        record = "Record: {}".format(self.editor.project_data_store.path)
-        if self.project_data.sync_pending:
-            record += "  •  KiCad sync pending — retry Sync to KiCad"
-        elif self.project_data.last_synced_at:
-            record += "  •  Last synced {}".format(self.project_data.last_synced_at)
-        else:
-            record += "  •  Not yet synced to KiCad"
-        self.record_status = wx.StaticText(self, label=record)
-        self.root.Add(self.record_status, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.root.Add(ThemedActionButton(self, "How Project Data works", self._show_help), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        if not self.editor.project_data_record_exists:
-            self.root.Add(ThemedActionButton(self, "Import an existing Project Data record…", self._import_record), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        self._field_section("Project details", "project", self.project_data.project_values)
-        self._field_section("Revision draft", "revision", self.project_data.revision_draft)
-        self._history_section()
-        self._variables_section()
-        self.status = wx.StaticText(self, label="Changes are saved only when you choose Save or Sync.")
-        self.root.Add(self.status, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        self._finish_rebuild()
+            return
+        self.usable = True
+        self._record_bar()
+        self._columns = wx.BoxSizer(wx.HORIZONTAL)
+        left, right = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
+        self._columns.Add(left, 1, wx.EXPAND)
+        line = wx.Panel(self, size=wx.Size(1, 1)); line.SetMinSize(wx.Size(1, 1))
+        line.SetBackgroundColour(design_colours(wx)["line"])
+        self._columns.Add(line, 0, wx.EXPAND)
+        self._columns.Add(right, 1, wx.EXPAND)
+        self.root.Add(self._columns, 1, wx.EXPAND)
+        self._field_section(left, "Project details", "project", self.project_data.project_values, 2)
+        self._field_section(left, "Revision draft", "revision", self.project_data.revision_draft, 3)
+        self._history_section(right)
+        self._variables_section(right)
+        self._finish_rebuild("Changes are saved only when you choose Save or Sync.")
 
-    def _finish_rebuild(self):
+    def _message(self, text, button=None):
+        self._heading(self.root, "Project Data")
+        self.root.Add(self._note(text, "text", full_width=True), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        if button is not None:
+            self.root.Add(button, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        self._finish_rebuild("")
+
+    def _finish_rebuild(self, status):
         _theme_rebuilt_controls(self)
-        self.FitInside()
+        self._schedule_layout()
+        self._set_status(status)
+
+    def _record_bar(self):
+        """Say which record is open and when KiCad last received it."""
+        path = self.editor.project_data_store.path
+        record = "{}/{}".format(path.parent.name, path.name)
+        if self.project_data.sync_pending:
+            record += " · KiCad sync pending, choose Sync to KiCad to try again"
+        elif self.project_data.last_synced_at:
+            record += " · Last synced {}".format(_readable_time(self.project_data.last_synced_at))
+        else:
+            record += " · Not yet synced to KiCad"
+        bar = SurfacePanel(self, grid="grid", bottom=True)
+        bar.SetMinSize(wx.Size(-1, 48))
+        row = wx.BoxSizer(wx.HORIZONTAL); bar.SetSizer(row)
+        self.record_status = wx.StaticText(bar, label=record, style=wx.ST_ELLIPSIZE_MIDDLE | wx.ST_NO_AUTORESIZE)
+        self.record_status.SetFont(ui_font(wx, 0.93))
+        self.record_status.SetForegroundColour(design_colours(wx)["muted"])
+        self.record_status.keep_colour = True
+        self.record_status.SetToolTip(str(path))
+        row.Add(self.record_status, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 20)
+        if not self.editor.project_data_record_exists:
+            row.Add(ThemedActionButton(bar, "Import a record…", self._import_record, plain=True), 0, wx.ALIGN_CENTER_VERTICAL)
+        row.Add(ThemedActionButton(bar, "How Project Data works", self._show_help, plain=True), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.root.Add(bar, 0, wx.EXPAND)
+
+    def _heading(self, sizer, title):
+        sizer.Add(styled_text(self, title, scale=1.35, weight="medium"), 0, wx.LEFT | wx.RIGHT | wx.TOP, 20)
+        sizer.AddSpacer(10)
+
+    def _actions(self, sizer, *buttons):
+        row = wx.WrapSizer(wx.HORIZONTAL, flags=0)
+        for label, handler in buttons:
+            row.Add(ThemedActionButton(self, label, handler), 0, wx.RIGHT | wx.BOTTOM, 8)
+        sizer.Add(row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
 
     def maybe_offer_adoption(self):
         if not self or not self.editor.accepts_background_results():
@@ -191,7 +259,7 @@ class ProjectDataPage(wx.ScrolledWindow):
         variables = self.editor._file_text_variables()
         if not any(str(name).startswith("KOBEE_") for name in variables):
             return
-        if wx.MessageBox(
+        if message_box(
             "This project has existing KOBEE_* KiCad variables but no kobee-project.json. Import recognised values into Project Data?",
             "Adopt existing Kobee variables", wx.YES_NO | wx.ICON_QUESTION, self,
         ) != wx.YES:
@@ -206,67 +274,77 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, TypeError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not adopt variables", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not adopt variables", wx.OK | wx.ICON_ERROR, self)
 
-    def _field_section(self, title, scope, values):
-        box = wx.StaticBoxSizer(wx.StaticBox(self, label=title), wx.VERTICAL)
-        parent = box.GetStaticBox()
-        grid = wx.FlexGridSizer(0, 2, 7, 10); grid.AddGrowableCol(1)
-        for field in fields_for(scope, self.project_data, self.catalog):
-            grid.Add(wx.StaticText(parent, label=field.label), 0, wx.ALIGN_CENTER_VERTICAL)
+    def _field_section(self, sizer, title, scope, values, columns):
+        self._heading(sizer, title)
+        fields = FieldFlow(columns)
+        # Long text goes last, so it does not split the short fields into rows.
+        shown = sorted(fields_for(scope, self.project_data, self.catalog), key=lambda field: field.field_type == "multiline")
+        for field in shown:
             value = values.get(field.field_id, field.default_value)
             if scope == "revision" and field.field_id == "default_issue_date" and not value:
                 value = date.today().isoformat()
-            control = _control(parent, field, value)
+            label = styled_text(self, field.label, "muted", 0.93)
+            control = _control(self, field, value)
+            control.SetName(field.label)
             if field.help_text: control.SetToolTip(field.help_text)
             for event_type in (wx.EVT_TEXT, wx.EVT_CHOICE, wx.EVT_CHECKBOX):
-                try:
-                    control.Bind(event_type, self._mark_dirty)
-                except Exception:
-                    pass
-            grid.Add(control, 1, wx.EXPAND); self.controls[(scope, field.field_id)] = (field, control)
-        box.Add(grid, 0, wx.EXPAND | wx.ALL, 10)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
-        actions.Add(ThemedActionButton(parent, "Add custom field…", lambda scope=scope: self._add_custom(scope)), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Save local field as reusable…", lambda scope=scope: self._save_reusable(scope)), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Remove reusable field…", lambda scope=scope: self._remove_reusable(scope)), 0)
-        box.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.root.Add(box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+                control.Bind(event_type, self._mark_dirty)
+            fields.add_field(label, control, field.field_type == "multiline")
+            self.controls[(scope, field.field_id)] = (field, control)
+        sizer.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+        sizer.AddSpacer(12)
+        self._actions(
+            sizer,
+            ("Add custom field…", lambda: self._add_custom(scope)),
+            ("Save as reusable…", lambda: self._save_reusable(scope)),
+            ("Remove reusable…", lambda: self._remove_reusable(scope)),
+        )
 
-    def _history_section(self):
-        box = wx.StaticBoxSizer(wx.StaticBox(self, label="Revision history"), wx.VERTICAL)
-        parent = box.GetStaticBox()
-        entries = []
+    def _history_section(self, sizer):
+        self._heading(sizer, "Revision history")
+        entries, dates = [], []
         for checkpoint in self.project_data.revisions:
-            revision = checkpoint.values.get("default_revision", "Untitled revision")
-            status = checkpoint.values.get("default_status", "")
-            marker = "  • active" if checkpoint.revision_id == self.project_data.active_revision_id else ""
-            entries.append("{}  —  {} {}{}".format(checkpoint.created_at, revision, status, marker))
-        self.history = ThemedListBox(parent, choices=entries); self.history.SetMinSize(wx.Size(-1, 100))
-        box.Add(self.history, 1, wx.EXPAND | wx.ALL, 10)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
-        actions.Add(ThemedActionButton(parent, "View selected details", self._view_selected), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Restore selected to draft", self._restore_selected), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Delete selected…", self._delete_selected), 0)
-        box.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.root.Add(box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+            parts = [
+                str(checkpoint.values.get("default_revision", "") or "Untitled revision"),
+                str(checkpoint.values.get("default_status", "")),
+                "active" if checkpoint.revision_id == self.project_data.active_revision_id else "",
+            ]
+            entries.append(" · ".join(part for part in parts if part))
+            dates.append(_readable_time(checkpoint.created_at))
+        self.history = ThemedListBox(self, choices=entries, details=dates)
+        self.history.SetMinSize(wx.Size(-1, 98))
+        sizer.Add(self.history, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+        sizer.AddSpacer(10)
+        self._actions(
+            sizer,
+            ("View details", self._view_selected),
+            ("Restore to draft", self._restore_selected),
+            ("Delete…", self._delete_selected),
+        )
 
-    def _variables_section(self):
-        box = wx.StaticBoxSizer(wx.StaticBox(self, label="KiCad variables"), wx.VERTICAL)
-        parent = box.GetStaticBox()
-        variables = generated_variables(self.project_data, self.catalog)
-        self.variable_list = ThemedListBox(parent, choices=tuple("${%s}  →  %s" % item for item in sorted(variables.items())))
-        self.variable_list.SetMinSize(wx.Size(-1, 110)); box.Add(self.variable_list, 1, wx.EXPAND | wx.ALL, 10)
-        note = wx.StaticText(parent, label="Only these names are updated by Sync. Other KiCad text variables and native title-block fields are preserved.")
-        note.Wrap(700); box.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
-        actions.Add(ThemedActionButton(parent, "Copy selected token", self._copy_token), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Preview KiCad changes", self._preview_sync), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Save project details", self._save), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Sync to KiCad", lambda: self.editor.sync_project_data(False), primary=True), 0, wx.RIGHT, 7)
-        actions.Add(ThemedActionButton(parent, "Create checkpoint & sync", lambda: self.editor.sync_project_data(True), primary=True), 0)
-        box.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.root.Add(box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+    def _variables_section(self, sizer):
+        self._heading(sizer, "KiCad variables")
+        variables = sorted(generated_variables(self.project_data, self.catalog).items())
+        self.variable_list = ThemedListBox(
+            self, choices=tuple("${%s}" % name for name, _value in variables),
+            details=tuple(" ".join(str(value).split()) for _name, value in variables), mono=True,
+        )
+        self.variable_list.SetMinSize(wx.Size(-1, 194))
+        sizer.Add(self.variable_list, 3, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+        sizer.AddSpacer(10)
+        sizer.Add(
+            self._note("Sync updates only these names. Your other KiCad variables and title block stay as they are."),
+            0, wx.LEFT | wx.RIGHT, 20,
+        )
+        sizer.AddSpacer(10)
+        self._actions(
+            sizer,
+            ("Copy selected token", self._copy_token),
+            ("Preview KiCad changes", self._preview_sync),
+        )
+        sizer.AddSpacer(8)
 
     def collect(self, checkpoint=False):
         project_values = dict(self.project_data.project_values); revision_draft = dict(self.project_data.revision_draft)
@@ -289,11 +367,11 @@ class ProjectDataPage(wx.ScrolledWindow):
         try:
             self.editor.save_project_data(self.collect())
             self.reload(self.editor.project_data, self.catalog)
-            self.status.SetLabel("Project details saved. Sync to KiCad to update ${KOBEE_*} values.")
+            self._set_status("Project details saved. Sync to KiCad to update ${KOBEE_*} values.")
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not save Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save Project Data", wx.OK | wx.ICON_ERROR, self)
 
     def _add_custom(self, scope):
         dialog = FieldDefinitionDialog(self, scope)
@@ -312,14 +390,14 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (ValueError, OSError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _remove_reusable(self, scope):
         choices = [item for item in self.catalog.reusable_fields if item.scope == scope and item.field_id not in self.project_data.excluded_reusable_field_ids]
         if not choices: return
-        picker = wx.SingleChoiceDialog(self, "Select a reusable field to remove from this project", "Remove reusable field", [item.label for item in choices])
+        picker = ListPrompt(self, "Select a reusable field to remove from this project", "Remove reusable field", [item.label for item in choices])
         try:
             if picker.ShowModal() != wx.ID_OK: return
             selected = choices[picker.GetSelection()]
@@ -328,16 +406,16 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not remove reusable field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not remove reusable field", wx.OK | wx.ICON_ERROR, self)
         finally:
             picker.Destroy()
 
     def _save_reusable(self, scope):
         local = self.project_data.local_project_fields if scope == "project" else self.project_data.local_revision_fields
         if not local:
-            wx.MessageBox("Add a local custom field first.", "Reusable field", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Add a local custom field first.", "Reusable field", wx.OK | wx.ICON_INFORMATION, self)
             return
-        picker = wx.SingleChoiceDialog(self, "Select a local field to reuse in every project", "Save reusable field", [item.label for item in local])
+        picker = ListPrompt(self, "Select a local field to reuse in every project", "Save reusable field", [item.label for item in local])
         try:
             if picker.ShowModal() != wx.ID_OK: return
             field = local[picker.GetSelection()]
@@ -361,7 +439,7 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not save reusable field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save reusable field", wx.OK | wx.ICON_ERROR, self)
         finally:
             picker.Destroy()
 
@@ -378,7 +456,7 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not restore revision", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not restore revision", wx.OK | wx.ICON_ERROR, self)
 
     def _view_selected(self, event=None):
         checkpoint = self._selected_checkpoint()
@@ -391,12 +469,12 @@ class ProjectDataPage(wx.ScrolledWindow):
             label = field.label if field is not None else field_id
             display = field.format_value(value) if field is not None else str(value)
             lines.append("{}: {}".format(label, display))
-        wx.MessageBox("\n".join(lines), "Revision checkpoint details", wx.OK | wx.ICON_INFORMATION, self)
+        message_box("\n".join(lines), "Revision checkpoint details", wx.OK | wx.ICON_INFORMATION, self)
 
     def _delete_selected(self, event=None):
         checkpoint = self._selected_checkpoint()
         if checkpoint is None: return
-        if wx.MessageBox("Delete this immutable revision checkpoint? This cannot be undone.", "Delete revision", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Delete this immutable revision checkpoint? This cannot be undone.", "Delete revision", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         try:
             current = self.project_data.delete_revision(checkpoint.revision_id)
@@ -404,14 +482,13 @@ class ProjectDataPage(wx.ScrolledWindow):
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not delete revision", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete revision", wx.OK | wx.ICON_ERROR, self)
 
     def _copy_token(self, event=None):
         selection = self.variable_list.GetStringSelection()
         if not selection: return
-        token = selection.split("  →", 1)[0]
         if wx.TheClipboard.Open():
-            wx.TheClipboard.SetData(wx.TextDataObject(token)); wx.TheClipboard.Close()
+            wx.TheClipboard.SetData(wx.TextDataObject(selection)); wx.TheClipboard.Close()
 
     def _preview_sync(self, event=None):
         try:
@@ -431,18 +508,17 @@ class ProjectDataPage(wx.ScrolledWindow):
                 else:
                     changes.append("Update ${{{}}}: {} → {}".format(name, before, after))
             text = "No KiCad project-variable changes are pending." if not changes else "\n".join(changes)
-            wx.MessageBox(text, "KiCad sync preview", wx.OK | wx.ICON_INFORMATION, self)
+            message_box(text, "KiCad sync preview", wx.OK | wx.ICON_INFORMATION, self)
         except (ValueError, TypeError) as error:
-            wx.MessageBox(str(error), "Could not preview KiCad changes", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not preview KiCad changes", wx.OK | wx.ICON_ERROR, self)
 
     def _mark_dirty(self, event):
         self._dirty = True
-        if self.status is not None:
-            self.status.SetLabel("Unsaved changes. Save project details, or create a checkpoint and sync to KiCad.")
+        self._set_status("Unsaved changes")
         event.Skip()
 
     def _show_help(self, event=None):
-        wx.MessageBox(
+        message_box(
             "Global fields are configured in Settings and export as ${KOBEE_GLOBAL_*}.\n\n"
             "Project fields describe this PCB and export as ${KOBEE_PROJECT_*}.\n\n"
             "A revision checkpoint permanently records the revision draft and exports ${KOBEE_REVISION}, ${KOBEE_HARDWARE_VERSION}, and related release values. Restore copies an older checkpoint into a new draft; it never changes history.\n\n"
@@ -451,7 +527,7 @@ class ProjectDataPage(wx.ScrolledWindow):
         )
 
     def _recover_bad_record(self, event=None):
-        if wx.MessageBox(
+        if message_box(
             "Kobee will copy the unreadable record beside the project, then create a new empty kobee-project.json. Continue?",
             "Recover Project Data", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self,
         ) != wx.YES:
@@ -459,11 +535,11 @@ class ProjectDataPage(wx.ScrolledWindow):
         try:
             backup = self.editor.recover_project_data()
             self.reload(self.editor.project_data, self.editor.project_data_catalog)
-            wx.MessageBox("The unreadable record was copied to:\n{}".format(backup), "Project Data recovered", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("The unreadable record was copied to:\n{}".format(backup), "Project Data recovered", wx.OK | wx.ICON_INFORMATION, self)
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not recover Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not recover Project Data", wx.OK | wx.ICON_ERROR, self)
 
     def _import_record(self, event=None):
         chooser = wx.FileDialog(
@@ -475,16 +551,16 @@ class ProjectDataPage(wx.ScrolledWindow):
                 return
             imported = self.editor.import_project_data_record(chooser.GetPath())
             self.reload(imported, self.editor.project_data_catalog)
-            wx.MessageBox("Project Data was imported. Sync to KiCad when you are ready to apply its variables.", "Project Data imported", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Project Data was imported. Sync to KiCad when you are ready to apply its variables.", "Project Data imported", wx.OK | wx.ICON_INFORMATION, self)
         except ProjectDataConflictError:
             self.editor.resolve_project_data_conflict(self)
         except (OSError, ValueError, ProjectDataRecoveryError) as error:
-            wx.MessageBox(str(error), "Could not import Project Data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not import Project Data", wx.OK | wx.ICON_ERROR, self)
         finally:
             chooser.Destroy()
 
 
-class ProjectDataSettingsPage(wx.ScrolledWindow):
+class ProjectDataSettingsPage(FieldFocusScroll, wx.ScrolledWindow):
     """Global catalog and visibility controls embedded in Settings."""
 
     def __init__(self, parent, catalog_store):
@@ -497,63 +573,85 @@ class ProjectDataSettingsPage(wx.ScrolledWindow):
             self.catalog = ProjectDataCatalog.empty()
             self.catalog_error = str(error)
         self.SetScrollRate(0, 12); self.root = wx.BoxSizer(wx.VERTICAL); self.SetSizer(self.root)
-        self.visibility_controls = {}; self.global_controls = {}
+        self.visibility_controls = {}; self.global_controls = {}; self._notes = []
+        self.Bind(wx.EVT_SIZE, self._on_size)
         self._build()
 
     def _build(self):
         self.root.Clear(True); self.visibility_controls = {}; self.global_controls = {}
-        heading = wx.StaticText(self, label="Project Data")
-        font = heading.GetFont().Bold(); font.SetPointSize(font.GetPointSize() + 2); heading.SetFont(font)
-        self.root.Add(heading, 0, wx.ALL, 14)
-        note = wx.StaticText(self, label="Define values shared by all projects, reusable project/revision fields, and which default fields appear in Project Data.")
-        note.Wrap(650); self.root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        self._notes = []
+        heading = styled_text(self, "Project Data", scale=1.9, weight="medium")
+        self.root.Add(heading, 0, wx.LEFT | wx.RIGHT | wx.TOP, 20); self.root.AddSpacer(8)
+        note = self._note("Define values shared by all projects, reusable project/revision fields, and which default fields appear in Project Data.")
+        self.root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 24)
         if self.catalog_error:
-            warning = wx.StaticText(
-                self,
-                label="The global Project Data catalog could not be read safely. It has not been changed. Use Settings → Data & backup → Data health to make a recovery copy, then repair or remove the unreadable file before editing this page.\n\n{}".format(self.catalog_error),
+            warning = self._note(
+                "The global Project Data catalog could not be read safely. It has not been changed. Use Settings → Data & backup → Data health to make a recovery copy, then repair or remove the unreadable file before editing this page.\n\n{}".format(self.catalog_error),
             )
-            warning.Wrap(650)
-            self.root.Add(warning, 0, wx.ALL, 14)
+            self.root.Add(warning, 0, wx.ALL, 24)
             _theme_rebuilt_controls(self)
-            self.FitInside()
+            self._fit()
             return
-        defaults = wx.StaticBoxSizer(wx.StaticBox(self, label="Default field visibility"), wx.VERTICAL)
+        self._section("Default field visibility")
+        # Plain rows wrap into as many columns as the window has room for.
+        defaults = FieldFlow(3)
         for field in DEFAULT_FIELDS:
-            control = wx.CheckBox(defaults.GetStaticBox(), label=field.label)
-            control.SetValue(field.field_id not in self.catalog.hidden_default_field_ids)
-            defaults.Add(control, 0, wx.ALL, 3); self.visibility_controls[field.field_id] = control
-        self.root.Add(defaults, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+            control = ThemedCheckBox(self, label=field.label, value=field.field_id not in self.catalog.hidden_default_field_ids)
+            defaults.add_field(styled_text(self, ""), control); self.visibility_controls[field.field_id] = control
+        self.root.Add(defaults, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 24)
         self._catalog_fields("Global values", "global")
         self._catalog_fields("Reusable fields", "reusable")
         _theme_rebuilt_controls(self)
-        self.FitInside()
+        self._fit()
+
+    def _note(self, text):
+        note = styled_text(self, text, "muted")
+        self._notes.append((note, text))
+        return note
+
+    def _section(self, title):
+        self.root.Add(styled_text(self, title, scale=1.2, weight="medium"), 0, wx.LEFT | wx.RIGHT, 24)
+        self.root.AddSpacer(10)
+
+    def _fit(self):
+        width = self.GetClientSize().width
+        for note, text in self._notes:
+            set_wrapped_label(note, text, max(180, min(660, width - 48)))
+        self.SetVirtualSize(wx.Size(max(1, width), max(1, self.GetVirtualSize().height)))
+        self.Layout(); self.FitInside(); self.Layout()
+
+    def _on_size(self, event):
+        self._fit()
+        event.Skip()
 
     def _catalog_fields(self, title, kind):
-        box = wx.StaticBoxSizer(wx.StaticBox(self, label=title), wx.VERTICAL)
-        parent = box.GetStaticBox()
+        self._section(title)
         fields = fields_for("global", ProjectData.empty(), self.catalog, include_hidden=True) if kind == "global" else self.catalog.reusable_fields
         if kind == "global":
-            grid = wx.FlexGridSizer(0, 2, 7, 10); grid.AddGrowableCol(1)
+            grid = FieldFlow()
             for field in fields:
-                grid.Add(wx.StaticText(parent, label=field.label), 0, wx.ALIGN_CENTER_VERTICAL)
-                control = _control(parent, field, self.catalog.global_values.get(field.field_id, field.default_value))
-                grid.Add(control, 1, wx.EXPAND); self.global_controls[field.field_id] = (field, control)
-            box.Add(grid, 0, wx.EXPAND | wx.ALL, 10)
+                control = _control(self, field, self.catalog.global_values.get(field.field_id, field.default_value))
+                grid.add_field(styled_text(self, field.label, "muted", 0.93), control, field.field_type == "multiline")
+                self.global_controls[field.field_id] = (field, control)
+            self.root.Add(grid, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 24)
         else:
-            lines = ["{} · {} · ${}".format(field.label, field.scope, field.key) for field in fields]
-            self.reusable_list = ThemedListBox(parent, choices=lines); self.reusable_list.SetMinSize(wx.Size(-1, 110))
-            box.Add(self.reusable_list, 1, wx.EXPAND | wx.ALL, 10)
+            self.reusable_list = ThemedListBox(
+                self, choices=[field.label for field in fields],
+                details=["{} · ${}".format(field.scope, field.key) for field in fields],
+            )
+            self.reusable_list.SetMinSize(wx.Size(-1, 110))
+            self.root.Add(self.reusable_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 24)
+        self.root.AddSpacer(10)
         actions = wx.BoxSizer(wx.HORIZONTAL)
-        actions.Add(ThemedActionButton(parent, "Add {} field…".format("global" if kind == "global" else "reusable"), lambda kind=kind: self._add_field(kind)), 0, wx.RIGHT, 7)
+        actions.Add(ThemedActionButton(self, "Add {} field…".format("global" if kind == "global" else "reusable"), lambda kind=kind: self._add_field(kind)), 0, wx.RIGHT, 7)
         if kind == "reusable":
-            actions.Add(ThemedActionButton(parent, "Delete selected…", self._delete_reusable), 0)
-        box.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.root.Add(box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+            actions.Add(ThemedActionButton(self, "Delete selected…", self._delete_reusable), 0)
+        self.root.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 24)
 
     def _add_field(self, kind):
         scope = "global"
         if kind == "reusable":
-            picker = wx.SingleChoiceDialog(self, "Where should this reusable field appear?", "Reusable field scope", ("Project details", "Revision draft"))
+            picker = ListPrompt(self, "Where should this reusable field appear?", "Reusable field scope", ("Project details", "Revision draft"))
             try:
                 if picker.ShowModal() != wx.ID_OK: return
                 scope = "project" if picker.GetSelection() == 0 else "revision"
@@ -578,14 +676,14 @@ class ProjectDataSettingsPage(wx.ScrolledWindow):
                 )
             self._build()
         except ValueError as error:
-            wx.MessageBox(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add field", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _delete_reusable(self, event=None):
         index = self.reusable_list.GetSelection()
         if not 0 <= index < len(self.catalog.reusable_fields): return
-        if wx.MessageBox("Remove this reusable field from the global catalog? Existing project data is preserved.", "Remove reusable field", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Remove this reusable field from the global catalog? Existing project data is preserved.", "Remove reusable field", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         fields = list(self.catalog.reusable_fields); del fields[index]
         self.catalog = ProjectDataCatalog(

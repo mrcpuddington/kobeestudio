@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import sys
 import uuid
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional, Sequence, Tuple
 
 from ..core.composition import ShapeObject
-from ..core.shape_geometry import Point, Polygon, polygon_bounds, shape_contour
+from ..core.shape_geometry import Point, Polygon, inset_polygon, polygon_bounds, shape_contour
 from ..core.studio_artwork import StudioArtwork, StrokePath
 from ..core.transforms import SUPPORTED_OUTPUT_LAYERS, is_bottom
 from .ipc_session import IpcSession, IpcUnavailableError
@@ -19,6 +20,10 @@ from .ipc_session import IpcSession, IpcUnavailableError
 
 METADATA_FIELD_NAME = "KOBEE_STUDIO_DATA"
 DESIGNATOR_METADATA_FIELD_NAME = "KOBEE_DESIGNATOR_DATA"
+
+
+class ArtworkMissingError(RuntimeError):
+    """The artwork being edited was deleted from the board."""
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,54 @@ def selected_artwork(selection: Sequence[Any]):
     return None
 
 
+def legacy_payload(selection_sexpr: str) -> Optional[Mapping[str, Any]]:
+    """Read the edit data that the older plugin stored in footprint tags."""
+    match = re.search(r'\(tags\s+"kb_params=([^"\s]+)"\)', selection_sexpr)
+    if match is None:
+        return None
+    try:
+        payload = decode_metadata(match.group(1))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
+def callout_opening(
+    payload: Mapping[str, Any], on_back: bool, legacy: bool = False,
+) -> Optional[Point]:
+    """Return a callout's first opening relative to its footprint position.
+
+    The point is in the footprint's own frame, before rotation. Anything that
+    is not a component callout or array returns None.
+    """
+    try:
+        document = payload["document"]
+        opening = next(
+            item["position"] for item in document["objects"]
+            if str(item.get("object_id", "")).startswith("component.safe-zone")
+        )
+        x, y = float(opening["x"]), float(opening["y"])
+        version = tuple(int(part) for part in re.findall(r"\d+", str(payload["generator_version"]))[:3])
+        # The position was the component itself until the artwork was centred:
+        # 1.3.3 over IPC, 1.5.20 for the older plugin's tagged footprints.
+        if version >= ((1, 5, 20) if legacy else (1, 3, 3)):
+            origin = document["origin"]
+            x, y = x - float(origin["x"]), y - float(origin["y"])
+        settings = payload.get("legacy_settings") or {}
+        layers = settings.get("OutputLayers") or (
+            settings.get("LayerComboBox") or document.get("output_layer") or "F.SilkS",
+        )
+        built_on_back = all(str(layer).startswith("B.") for layer in layers)
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
+        return None
+    if built_on_back:
+        x = -x
+    if built_on_back != on_back:
+        # KiCad flips a footprint about its own horizontal axis.
+        y = -y
+    return Point(x, y)
+
+
 def selected_legacy_artwork(selection: Sequence[Any], selection_sexpr: str):
     """Open a selected 1.2.x SWIG footprint through IPC's text export.
 
@@ -129,12 +182,8 @@ def selected_legacy_artwork(selection: Sequence[Any], selection_sexpr: str):
     """
     if len(selection) != 1:
         return None
-    match = re.search(r'\(tags\s+"kb_params=([^"\s]+)"\)', selection_sexpr)
-    if match is None:
-        return None
-    try:
-        payload = decode_metadata(match.group(1))
-    except (TypeError, ValueError, json.JSONDecodeError):
+    payload = legacy_payload(selection_sexpr)
+    if payload is None:
         return None
     if payload.get("format") == "kobee-studio-composition":
         settings = payload.get("legacy_settings", {})
@@ -371,9 +420,10 @@ class IpcArtworkPlacement:
                         shape.size,
                         container_artwork.document.style.shape,
                     )
+                    border = max(0.01, container_artwork.document.style.shape.border_thickness_mm)
                     outline = StudioArtwork(
                         (),
-                        (StrokePath(contour, max(0.01, container_artwork.document.style.shape.border_thickness_mm)),),
+                        (StrokePath(inset_polygon(contour, border / 2.0) or contour, border),),
                         (),
                         container_artwork.document,
                     )
@@ -455,19 +505,60 @@ class IpcArtworkPlacement:
         footprint = self.build_footprint(artwork, payload, output_layer, output_layers=output_layers)
         return self._place_footprint(footprint, old_footprint, start_interactive_move, "artwork")
 
+    def _callout_opening(self, footprint) -> Optional[Point]:
+        payload, legacy = None, False
+        for item in footprint.definition.items:
+            if getattr(item, "name", "") == METADATA_FIELD_NAME:
+                try:
+                    payload = decode_metadata(item.text.value)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    return None
+                break
+        else:
+            payload = getattr(self.session, "legacy_payloads", {}).get(footprint.id.value)
+            legacy = True
+        if not isinstance(payload, Mapping):
+            return None
+        on_back = getattr(footprint, "layer", None) == self._api()["BoardLayer"].BL_B_Cu
+        return callout_opening(payload, on_back, legacy)
+
+    def _updated_position(self, footprint, old_footprint):
+        """Keep a callout's opening over its component when its size changes.
+
+        The footprint position is the middle of the whole label, so a longer
+        text would otherwise push the opening off the component.
+        """
+        before = self._callout_opening(old_footprint)
+        after = self._callout_opening(footprint) if before is not None else None
+        if after is None:
+            return old_footprint.position
+        dx, dy = before.x - after.x, before.y - after.y
+        angle = math.radians(old_footprint.orientation.degrees)
+        sine, cosine = math.sin(angle), math.cos(angle)
+        api = self._api()
+        return old_footprint.position + api["Vector2"].from_xy(
+            round(api["from_mm"](dx * cosine + dy * sine)),
+            round(api["from_mm"](dy * cosine - dx * sine)),
+        )
+
     def _place_footprint(self, footprint, old_footprint, start_interactive_move, label):
         replacement = (
             old_footprint is not None and sys.platform == "win32"
             and re.match(r"10\.0\.6(?:\D|$)", self.session.version()) is not None
         )
+        if old_footprint is not None:
+            # Studio runs beside PCB Editor, so the artwork can be moved,
+            # rotated, locked or deleted after the editor opened. KiCad also
+            # reports success when asked to update an item that is gone.
+            original = self._find_board_item(old_footprint.id)
+            if original is None:
+                raise ArtworkMissingError("The original artwork is no longer on the board.")
+            old_footprint = original
+
         if replacement:
             # CreateItems assigns a fresh identity. It cannot inherit the
             # original's group membership, so leave grouped artwork intact.
             board = self.session.board
-            original = self._find_board_item(old_footprint.id)
-            if original is None:
-                raise RuntimeError("The original artwork is no longer on the board. Reopen the editor.")
-            old_footprint = original
             if any(old_footprint.id in group.proto.items for group in board.get_groups()):
                 raise RuntimeError("Ungroup this artwork before updating it on KiCad 10.0.6.")
 
@@ -478,7 +569,7 @@ class IpcArtworkPlacement:
                 except Exception:
                     pass
                 footprint.proto.id.CopyFrom(old_footprint.id)
-            footprint.position = old_footprint.position
+            footprint.position = self._updated_position(footprint, old_footprint)
             footprint.orientation = old_footprint.orientation
             try:
                 footprint.locked = old_footprint.locked
@@ -604,11 +695,8 @@ class IpcArtworkPlacement:
         """Attach a committed footprint after the plugin modal has closed."""
         if self._find_board_item(placed.id) is None:
             return
-        try:
-            self.session.board.add_to_selection(placed)
-        except Exception:
-            # Selection is convenience only; placement has already succeeded.
-            pass
+        # KiCad selects what it moves. Selecting the footprint here as well
+        # makes the first click drop it and pick it up again.
         self.session.board.interactive_move(placed.id)
 
     def _find_board_item(self, item_id):

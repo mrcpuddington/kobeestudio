@@ -31,7 +31,7 @@ class KobeeStudioPlugin(pcbnew.ActionPlugin):
         self.category = "Modify PCB"
         self.description = "Create polished PCB labels, icons, and connector callouts"
         self.show_toolbar_button = True
-        self.icon_file_name = str(Path(__file__).resolve().parent / "resources" / "kobee-bee.png")
+        self.icon_file_name = str(Path(__file__).resolve().parent / "resources" / "kobee-studio-icon.png")
 
     def __init__(self):
         super(KobeeStudioPlugin, self).__init__()

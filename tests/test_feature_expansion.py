@@ -179,7 +179,7 @@ class FontLibraryStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = FontLibraryStore(Path(directory))
             face = store.install_bytes(bundled.read_bytes(), family="Example Sans", licence_text="OFL text", licence_url="https://example.test/OFL.txt")
-            self.assertEqual("OFL text", (face.path.parent / "LICENSE.txt").read_text())
+            self.assertEqual("OFL text", (face.path.parent / "LICENSE.txt").read_text(encoding="utf-8"))
             renderer_name = face.renderer_name
             face.path.unlink()
             self.assertEqual((), store.list())
@@ -188,7 +188,7 @@ class FontLibraryStoreTests(unittest.TestCase):
                 repaired = store.repair(face.face_id)
             self.assertEqual(renderer_name, repaired.renderer_name)
             self.assertFalse(repaired.missing)
-            self.assertEqual("Restored OFL", (repaired.path.parent / "LICENSE.txt").read_text())
+            self.assertEqual("Restored OFL", (repaired.path.parent / "LICENSE.txt").read_text(encoding="utf-8"))
 
     def test_failed_catalog_refresh_keeps_bundled_offline_catalog(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,9 +224,14 @@ class FontLibraryStoreTests(unittest.TestCase):
             (root / "cache/font-previews/v1").mkdir(parents=True)
             (root / "cache/font-previews/v1/preview.ttf").write_bytes(b"cache")
             archive = root / "backup.zip"
-            self.assertEqual(0, export_library(root, archive))
+            # Only cache files exist, so there is nothing worth backing up.
+            with self.assertRaisesRegex(ValueError, "no Kobee Studio data"):
+                export_library(root, archive)
+            self.assertFalse(archive.exists())
+            (root / "preferences.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(1, export_library(root, archive))
             with zipfile.ZipFile(archive) as bundle:
-                self.assertEqual([], bundle.namelist())
+                self.assertEqual(["preferences.json"], bundle.namelist())
 
 
 class LibraryArchiveExpansionTests(unittest.TestCase):

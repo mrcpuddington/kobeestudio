@@ -11,7 +11,7 @@ import threading
 import wx
 
 from ..core.app_preferences import AppPreferences, AppPreferencesStore
-from ..core.measurement_units import MeasurementUnit
+from ..core.measurement_units import MeasurementUnit, from_millimetres, to_millimetres
 from ..core.quick_labels import QuickLabelStore
 from ..core.settings_profiles import SettingsProfileStore
 from ..core.svg_symbols import SvgAssetStore, render_svg
@@ -27,15 +27,29 @@ from ..core.component_presets import ComponentPresetStore
 from ..core.project_data import ProjectDataCatalogStore
 from ..core.raster_trace import RasterTraceSettings, trace_png_file
 from ..version import __version__
-from .theme import apply_native_theme, is_dark_mode
+from .theme import apply_native_theme, design_colours, ui_font
 from .async_dialog import AsyncDialog
+from .dialogs import TextPrompt, TickPrompt, message_box
 from .themed_controls import (
+    FieldFlow,
+    FieldFocusScroll,
+    Hairline,
+    KobeeTab,
+    SurfacePanel,
     ThemedActionButton,
     ThemedCheckBox,
     ThemedChoice,
+    ThemedComboField,
     ThemedListBox,
     ThemedSpinCtrl,
     ThemedSpinCtrlDouble,
+    ThemedTextField,
+    add_dialog_footer,
+    buffered_paint_dc,
+    draw_grid,
+    draw_mark,
+    set_wrapped_label,
+    styled_text,
 )
 from .project_data_ui import ProjectDataSettingsPage
 
@@ -52,13 +66,14 @@ MODULE_LABELS = {
 MODULE_BY_LABEL = {label: module for module, label in MODULE_LABELS.items()}
 SYMBOL_CATEGORIES = ("Custom", "Controls", "Direction", "Electrical", "PCB", "Safety")
 SYMBOL_VARIANTS = ("default", "rounded")
+PAGE_MARGIN = 24
 
 
 class FontPreviewPanel(wx.Panel):
     """Small cached-polygon canvas used by the on-demand font browser."""
 
     def __init__(self, parent):
-        super().__init__(parent, style=wx.BORDER_SIMPLE)
+        super().__init__(parent, style=wx.BORDER_NONE)
         self.SetMinSize(wx.Size(-1, 86))
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self._filled = ()
@@ -66,6 +81,12 @@ class FontPreviewPanel(wx.Panel):
         self._message = "Select a font family to preview it"
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, lambda event: (self.Refresh(False), event.Skip()))
+
+    def AcceptsFocus(self):
+        return False  # only a picture, so Tab skips it
+
+    def AcceptsFocusFromKeyboard(self):
+        return False
 
     def set_message(self, message):
         self._filled = (); self._strokes = (); self._message = str(message)
@@ -85,16 +106,18 @@ class FontPreviewPanel(wx.Panel):
         self.Refresh(False)
 
     def _on_paint(self, event):
-        dc = wx.AutoBufferedPaintDC(self)
-        dark = is_dark_mode(wx)
-        background = wx.Colour(39, 37, 34) if dark else wx.Colour(255, 255, 253)
-        foreground = wx.Colour(245, 242, 236) if dark else wx.Colour(34, 33, 30)
-        dc.SetBackground(wx.Brush(background)); dc.Clear()
+        dc = buffered_paint_dc(self)
+        colours = design_colours(wx)
+        foreground = colours["on_board"]
+        dc.SetBackground(wx.Brush(colours["board"])); dc.Clear()
+        grid = getattr(self.GetParent(), "grid_colour", None)
+        draw_grid(dc, self.GetClientSize(), colours["board_grid"], self.GetPosition() if grid else (0, 0))
         rect = self.GetClientRect().Deflate(14)
         polygons = self._filled + tuple(stroke.points for stroke in self._strokes)
         points = tuple(point for polygon in polygons for point in polygon)
         if not points:
-            dc.SetTextForeground(wx.Colour(181, 175, 165) if dark else wx.Colour(113, 108, 100))
+            dc.SetFont(ui_font(wx))
+            dc.SetTextForeground(foreground)
             dc.DrawLabel(self._message, rect, wx.ALIGN_CENTER)
             return
         min_x = min(point.x for point in points); max_x = max(point.x for point in points)
@@ -120,17 +143,74 @@ class FontPreviewPanel(wx.Panel):
                 dc.DrawLines(tuple(device(point) for point in stroke.points))
 
 
-class SettingsPage(wx.ScrolledWindow):
+class SettingsPage(FieldFocusScroll, wx.ScrolledWindow):
     """Keep every settings action reachable on compact laptop displays."""
 
     def __init__(self, parent):
         super().__init__(parent, style=wx.VSCROLL | wx.TAB_TRAVERSAL)
         self.SetScrollRate(0, 12)
+        self._notes = []
         self.Bind(wx.EVT_SIZE, self._on_size)
 
-    def _on_size(self, event):
+    def note(self, text, colour="muted"):
+        """Add guidance that wraps again whenever the page changes width."""
+        control = styled_text(self, text, colour)
+        self._notes.append((control, text))
+        return control
+
+    def fit(self):
+        width = self.GetClientSize().width
+        for control, text in self._notes:
+            # A comfortable line length matters more than filling a wide page.
+            set_wrapped_label(control, text, max(180, min(660, width - 2 * PAGE_MARGIN)))
+        self.Layout()
         self.FitInside()
+
+    def _on_size(self, event):
+        self.fit()
         event.Skip()
+
+
+class StatusText(wx.StaticText):
+    """One line of status on the board; the tooltip keeps a long message whole."""
+
+    def __init__(self, parent, label):
+        super().__init__(parent, style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE)
+        self.SetFont(ui_font(wx, 0.93))
+        self.SetForegroundColour(design_colours(wx)["on_board"])
+        self.keep_colour = True
+        self.SetLabel(label)
+
+    def SetLabel(self, label):
+        super().SetLabel(label)
+        self.SetToolTip(label)
+
+
+class SettingsSidebar(SurfacePanel):
+    """The column of pages at the left of Settings."""
+
+    def __init__(self, parent):
+        super().__init__(parent, grid="grid", right=True)
+        self.SetMinSize(wx.Size(184, -1))
+
+    def paint_content(self, dc, colours):
+        draw_mark(dc, 26, 20, 22, colours["accent"])
+        dc.SetFont(ui_font(wx, 1.35, "medium"))
+        dc.SetTextForeground(colours["text"])
+        dc.DrawText("Settings", 58, 31 - dc.GetTextExtent("Settings").height // 2)
+
+
+def _labelled(dialog, label):
+    return styled_text(dialog, label, "muted", 0.93)
+
+
+def _finish_form(dialog, root, accept_label):
+    """Add the shared footer and give a small form dialog its colours."""
+    button = add_dialog_footer(dialog, root, accept_label)
+    colours = design_colours(wx)
+    dialog.SetBackgroundColour(colours["panel"])
+    apply_native_theme(dialog, wx, {**colours, "surface": colours["panel"], "active": colours["field"]})
+    return button
 
 
 class SymbolUploadDetailsDialog(wx.Dialog):
@@ -139,32 +219,26 @@ class SymbolUploadDetailsDialog(wx.Dialog):
     def __init__(self, parent, *, title, name, category="Custom", variant="default", existing_family=False):
         super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE)
         root = wx.BoxSizer(wx.VERTICAL)
-        grid = wx.FlexGridSizer(0, 2, 10, 10)
-        grid.AddGrowableCol(1)
-        root.Add(grid, 0, wx.EXPAND | wx.ALL, 14)
-        grid.Add(wx.StaticText(self, label="Display name"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.name_ctrl = wx.TextCtrl(self, value=name)
+        grid = FieldFlow()
+        root.Add(grid, 0, wx.EXPAND | wx.ALL, 20)
+        self.name_ctrl = ThemedTextField(self, value=name)
         self.name_ctrl.Enable(not existing_family)
-        grid.Add(self.name_ctrl, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Category"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.category_ctrl = wx.ComboBox(self, value=category, choices=SYMBOL_CATEGORIES, style=wx.CB_DROPDOWN)
+        grid.add_field(_labelled(self, "Display name"), self.name_ctrl, wide=True)
+        self.category_ctrl = ThemedComboField(self, value=category, choices=SYMBOL_CATEGORIES)
         self.category_ctrl.Enable(not existing_family)
-        grid.Add(self.category_ctrl, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Variant"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.variant_ctrl = wx.ComboBox(self, value=variant, choices=SYMBOL_VARIANTS, style=wx.CB_READONLY)
-        grid.Add(self.variant_ctrl, 1, wx.EXPAND)
-        note = wx.StaticText(
-            self,
-            label="Use default for the primary symbol. Add the rounded variant to the same family when it has a meaningful rounded design.",
-        )
-        note.Wrap(420)
-        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        root.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        grid.add_field(_labelled(self, "Category"), self.category_ctrl)
+        self.variant_ctrl = ThemedChoice(self, choices=SYMBOL_VARIANTS)
+        self.variant_ctrl.SetStringSelection(variant)
+        grid.add_field(_labelled(self, "Variant"), self.variant_ctrl)
+        note = styled_text(self, "Use default for the primary symbol. Add the rounded variant to the same family when it has a meaningful rounded design.", "muted", 0.93)
+        note.Wrap(400)
+        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        root.SetMinSize(wx.Size(440, -1))
+        _finish_form(self, root, "Save")
         self.SetSizerAndFit(root)
-        self.SetMinSize(wx.Size(440, -1))
 
     def values(self):
-        return self.name_ctrl.GetValue(), self.category_ctrl.GetValue(), self.variant_ctrl.GetValue()
+        return self.name_ctrl.GetValue(), self.category_ctrl.GetValue(), self.variant_ctrl.GetStringSelection()
 
 
 class QuickLabelDetailsDialog(wx.Dialog):
@@ -173,31 +247,27 @@ class QuickLabelDetailsDialog(wx.Dialog):
     def __init__(self, parent, catalog, *, label=None):
         super().__init__(parent, title="Edit quick label" if label else "Add quick label", style=wx.DEFAULT_DIALOG_STYLE)
         root = wx.BoxSizer(wx.VERTICAL)
-        grid = wx.FlexGridSizer(0, 2, 10, 10)
-        grid.AddGrowableCol(1)
-        root.Add(grid, 0, wx.EXPAND | wx.ALL, 14)
-        grid.Add(wx.StaticText(self, label="Label text"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.text_ctrl = wx.TextCtrl(self, value=label.text if label else "")
-        grid.Add(self.text_ctrl, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Category"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.category_ctrl = wx.TextCtrl(self, value=label.category if label else "Custom")
-        grid.Add(self.category_ctrl, 1, wx.EXPAND)
-        grid.Add(wx.StaticText(self, label="Linked symbol"), 0, wx.ALIGN_CENTER_VERTICAL)
+        grid = FieldFlow()
+        root.Add(grid, 0, wx.EXPAND | wx.ALL, 20)
+        self.text_ctrl = ThemedTextField(self, value=label.text if label else "")
+        grid.add_field(_labelled(self, "Label text"), self.text_ctrl, wide=True)
+        self.category_ctrl = ThemedTextField(self, value=label.category if label else "Custom")
+        grid.add_field(_labelled(self, "Category"), self.category_ctrl)
         self._symbol_refs = [""] + ["{}@@{}".format(item.asset_id, item.variant) for item in catalog.symbols]
         symbol_choices = ["No symbol"] + [
             "{}{}".format(item.name, " — " + item.variant.replace("_", " ").title() if item.variant != "default" else "")
             for item in catalog.symbols
         ]
-        self.symbol_choice = wx.Choice(self, choices=symbol_choices)
+        self.symbol_choice = ThemedChoice(self, choices=symbol_choices)
         existing_ref = "{}@@{}".format(label.symbol_id, label.symbol_variant) if label and label.symbol_id else ""
         self.symbol_choice.SetSelection(self._symbol_refs.index(existing_ref) if existing_ref in self._symbol_refs else 0)
-        grid.Add(self.symbol_choice, 1, wx.EXPAND)
-        note = wx.StaticText(self, label="Labels can be project-only or stored in your portable library. Bundled labels remain read-only.")
-        note.Wrap(440)
-        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        root.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        grid.add_field(_labelled(self, "Linked symbol"), self.symbol_choice, wide=True)
+        note = styled_text(self, "Labels can be project-only or stored in your portable library. Bundled labels remain read-only.", "muted", 0.93)
+        note.Wrap(400)
+        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 20)
+        root.SetMinSize(wx.Size(440, -1))
+        _finish_form(self, root, "Save")
         self.SetSizerAndFit(root)
-        self.SetMinSize(wx.Size(460, -1))
 
     def values(self):
         reference = self._symbol_refs[max(0, self.symbol_choice.GetSelection())]
@@ -208,32 +278,55 @@ class QuickLabelDetailsDialog(wx.Dialog):
 
 
 class ComponentPresetDetailsDialog(wx.Dialog):
-    def __init__(self, parent, preset=None):
+    """Create or edit a preset in ``unit``; the values returned are always millimetres."""
+
+    def __init__(self, parent, preset=None, unit=MeasurementUnit.MILLIMETRES):
         super().__init__(parent, title="Edit component preset" if preset else "Add component preset")
         root = wx.BoxSizer(wx.VERTICAL)
-        grid = wx.FlexGridSizer(0, 2, 9, 10); grid.AddGrowableCol(1)
-        root.Add(grid, 0, wx.EXPAND | wx.ALL, 14)
+        grid = FieldFlow()
+        root.Add(grid, 0, wx.EXPAND | wx.ALL, 20)
         values = {
             "name": preset.name if preset else "Custom component",
             "width": preset.width_mm if preset else 5.0,
             "height": preset.height_mm if preset else 5.0,
             "radius": preset.cutout_radius_mm if preset else 0.2,
         }
-        self.name = wx.TextCtrl(self, value=values["name"])
-        self.width = ThemedSpinCtrlDouble(self, min=0.1, max=1000, initial=values["width"], inc=0.1)
-        self.height = ThemedSpinCtrlDouble(self, min=0.1, max=1000, initial=values["height"], inc=0.1)
+        self.name = ThemedTextField(self, value=values["name"])
+        self._unit = unit
+        self._initial = {}
+
+        def size(key, minimum, increment):
+            shown = from_millimetres(values[key], unit)
+            control = ThemedSpinCtrlDouble(
+                self, min=from_millimetres(minimum, unit), max=from_millimetres(1000, unit),
+                initial=shown, inc=increment if unit is MeasurementUnit.MILLIMETRES else 1,
+            )
+            # An untouched field keeps its exact size instead of a rounded one.
+            self._initial[control] = (control.GetValue(), values[key])
+            return control
+
+        self.width = size("width", 0.1, 0.1)
+        self.height = size("height", 0.1, 0.1)
         self.shape = ThemedChoice(self, choices=("Rectangle", "Rounded rectangle", "Pill", "Tactile switch"))
         shape_id = preset.cutout_shape if preset else "rounded_rectangle"
         self.shape.SetStringSelection({"rectangle":"Rectangle", "rounded_rectangle":"Rounded rectangle", "pill":"Pill", "tactile_switch":"Tactile switch"}[shape_id])
-        self.radius = ThemedSpinCtrlDouble(self, min=0, max=1000, initial=values["radius"], inc=0.05)
-        for label, control in (("Name", self.name), ("Width (mm)", self.width), ("Height (mm)", self.height), ("Cutout", self.shape), ("Radius (mm)", self.radius)):
-            grid.Add(wx.StaticText(self, label=label), 0, wx.ALIGN_CENTER_VERTICAL); grid.Add(control, 1, wx.EXPAND)
-        root.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        self.SetSizerAndFit(root); self.SetMinSize(wx.Size(460, -1))
+        self.radius = size("radius", 0, 0.05)
+        for label, control in (("Name", self.name), ("Width ({})".format(unit.value), self.width), ("Height ({})".format(unit.value), self.height), ("Cutout", self.shape), ("Radius ({})".format(unit.value), self.radius)):
+            grid.add_field(_labelled(self, label), control, wide=label == "Name")
+        root.SetMinSize(wx.Size(440, -1))
+        _finish_form(self, root, "Save")
+        self.SetSizerAndFit(root)
 
     def values(self):
         shape = {"Rectangle":"rectangle", "Rounded rectangle":"rounded_rectangle", "Pill":"pill", "Tactile switch":"tactile_switch"}[self.shape.GetStringSelection()]
-        return self.name.GetValue(), self.width.GetValue(), self.height.GetValue(), shape, self.radius.GetValue()
+        return (
+            self.name.GetValue(), self._millimetres(self.width), self._millimetres(self.height), shape,
+            self._millimetres(self.radius),
+        )
+
+    def _millimetres(self, control):
+        shown, original = self._initial[control]
+        return original if control.GetValue() == shown else to_millimetres(control.GetValue(), self._unit)
 
 
 class PngTraceDialog(AsyncDialog):
@@ -244,43 +337,43 @@ class PngTraceDialog(AsyncDialog):
         # Keep the controls in a real, bounded column.  A raw sizer used as a
         # direct dialog child lets the sliders claim all horizontal space on
         # Cocoa, leaving the bitmap at zero width.
+        outer = wx.BoxSizer(wx.VERTICAL)
         root = wx.BoxSizer(wx.HORIZONTAL)
+        outer.Add(root, 1, wx.EXPAND)
         controls_panel = wx.Panel(self)
-        controls_panel.SetMinSize(wx.Size(390, -1))
+        controls_panel.SetBackgroundColour(design_colours(wx)["panel"])
+        controls_panel.SetMinSize(wx.Size(340, -1))
         controls = wx.BoxSizer(wx.VERTICAL)
         controls_panel.SetSizer(controls)
-        grid = wx.FlexGridSizer(0, 2, 8, 9); grid.AddGrowableCol(1); controls.Add(grid, 0, wx.EXPAND)
+        controls.Add(styled_text(controls_panel, "Convert PNG", scale=1.6, weight="medium"), 0, wx.BOTTOM, 12)
+        grid = FieldFlow(); controls.Add(grid, 0, wx.EXPAND)
         self.threshold = wx.Slider(controls_panel, minValue=0, maxValue=255, value=settings.threshold)
         self.alpha = wx.Slider(controls_panel, minValue=0, maxValue=255, value=settings.alpha_cutoff)
+        for slider in (self.threshold, self.alpha):
+            # Cocoa reports a height smaller than the slider's round handle.
+            slider.SetMinSize(wx.Size(-1, max(28, slider.GetBestSize().height)))
         self.smoothing = ThemedSpinCtrl(controls_panel, min=0, max=3, initial=settings.smoothing)
         self.despeckle = ThemedSpinCtrl(controls_panel, min=0, max=10000, initial=settings.despeckle_pixels)
         self.width = ThemedSpinCtrlDouble(controls_panel, min=0.1, max=1000, initial=settings.width_mm, inc=0.1)
-        self.invert = wx.CheckBox(controls_panel, label="Use light pixels as printable artwork")
-        self.invert.SetValue(settings.invert)
-        self.crop = wx.CheckBox(controls_panel, label="Crop transparent/empty edges"); self.crop.SetValue(settings.auto_crop)
+        self.invert = ThemedCheckBox(controls_panel, label="Use light pixels as printable artwork", value=settings.invert)
+        self.crop = ThemedCheckBox(controls_panel, label="Crop transparent/empty edges", value=settings.auto_crop)
         for label, control in (("Threshold",self.threshold),("Alpha cutoff",self.alpha),("Smoothing",self.smoothing),("Despeckle pixels",self.despeckle),("Output width (mm)",self.width)):
-            grid.Add(wx.StaticText(controls_panel,label=label),0,wx.ALIGN_CENTER_VERTICAL); grid.Add(control,1,wx.EXPAND)
+            grid.add_field(_labelled(controls_panel, label), control, wide=isinstance(control, wx.Slider))
         controls.Add(self.invert,0,wx.TOP,10); controls.Add(self.crop,0,wx.TOP,7)
-        self.legend = wx.StaticText(controls_panel, label="")
-        self.legend.Wrap(360)
+        self.legend = _labelled(controls_panel, "")
         controls.Add(self.legend, 0, wx.EXPAND | wx.TOP, 10)
-        self.status = wx.StaticText(controls_panel,label=""); controls.Add(self.status,0,wx.EXPAND|wx.TOP,10)
-        controls.AddStretchSpacer(1)
-        button_sizer = wx.StdDialogButtonSizer()
-        button_sizer.AddButton(wx.Button(controls_panel, wx.ID_OK))
-        button_sizer.AddButton(wx.Button(controls_panel, wx.ID_CANCEL))
-        button_sizer.Realize()
-        controls.Add(button_sizer,0,wx.EXPAND|wx.TOP,10)
-
-        preview_panel = wx.Panel(self)
-        preview_sizer = wx.StaticBoxSizer(wx.VERTICAL, preview_panel, "Trace preview")
+        self.status = styled_text(controls_panel, ""); controls.Add(self.status,0,wx.EXPAND|wx.TOP,10)
+        # The traced picture sits on the board colour, like the main preview.
+        preview_panel = SurfacePanel(self, "board", grid="board_grid")
+        preview_sizer = wx.BoxSizer(wx.VERTICAL)
         self.preview = wx.StaticBitmap(preview_panel)
         self.preview.SetMinSize(wx.Size(380, 380))
-        preview_sizer.Add(self.preview, 1, wx.EXPAND | wx.ALL, 8)
+        preview_sizer.Add(self.preview, 1, wx.EXPAND | wx.ALL, 20)
         preview_panel.SetSizer(preview_sizer)
-        root.Add(controls_panel,0,wx.EXPAND|wx.ALL,14)
-        root.Add(preview_panel,1,wx.EXPAND|wx.TOP|wx.RIGHT|wx.BOTTOM,14)
-        self.SetSizer(root); self.SetMinSize(wx.Size(820,470)); self.SetSize(wx.Size(960,540))
+        root.Add(controls_panel, 0, wx.EXPAND | wx.ALL, 20)
+        root.Add(preview_panel, 1, wx.EXPAND)
+        self.accept_button = _finish_form(self, outer, "Use graphic")
+        self.SetSizer(outer); self.SetMinSize(wx.Size(820, 540)); self.SetSize(wx.Size(960, 600))
         self._preview_generation = 0; self._preview_timer = self.own_timer()
         self.Bind(wx.EVT_TIMER, self._start_preview, self._preview_timer)
         self._preview_resize_timer = self.own_timer()
@@ -289,12 +382,15 @@ class PngTraceDialog(AsyncDialog):
         for control in (self.threshold,self.alpha,self.smoothing,self.despeckle,self.width,self.invert,self.crop):
             event_types = (
                 (wx.EVT_SLIDER,) if isinstance(control, wx.Slider)
-                else (wx.EVT_CHECKBOX,) if isinstance(control, wx.CheckBox)
+                else (wx.EVT_CHECKBOX,) if isinstance(control, ThemedCheckBox)
                 else (wx.EVT_TEXT, wx.EVT_SPINCTRL, wx.EVT_SPINCTRLDOUBLE)
             )
             for event_type in event_types:
                 control.Bind(event_type, self._changed)
         self._queue_preview()
+        # Controls are taller on some systems. Without this the last line is cut.
+        needed = self.ClientToWindowSize(outer.CalcMin()).height
+        self.SetMinSize(wx.Size(820, max(540, needed))); self.SetSize(wx.Size(960, max(600, needed)))
 
     def settings(self):
         return RasterTraceSettings(self.threshold.GetValue(), self.invert.GetValue(), self.alpha.GetValue(), self.crop.GetValue(), self.smoothing.GetValue(), self.despeckle.GetValue(), self.width.GetValue())
@@ -304,13 +400,15 @@ class PngTraceDialog(AsyncDialog):
         if not self.accepts_background_results():
             return
         self._preview_generation += 1; self.result = None
-        button = self.FindWindow(wx.ID_OK)
-        if button is not None: button.Disable()
+        self.accept_button.Disable()
         printable = "light source pixels" if self.invert.GetValue() else "dark source pixels"
-        self.legend.SetLabel(
+        set_wrapped_label(
+            self.legend,
             "Preview key: black = printable PCB artwork; white = relief (nothing is placed). "
-            "This trace currently uses {}.".format(printable)
+            "This trace currently uses {}.".format(printable),
+            330,
         )
+        self.legend.GetParent().Layout()
         self.status.SetLabel("Tracing preview…")
         self._preview_timer.StartOnce(120)
 
@@ -326,19 +424,18 @@ class PngTraceDialog(AsyncDialog):
 
     def _finish_preview(self, generation, result, error):
         if not self.accepts_background_results() or generation != self._preview_generation: return
-        button = self.FindWindow(wx.ID_OK)
         if error is not None:
             self.result=None; self.status.SetLabel(str(error))
-            if button is not None: button.Disable()
+            self.accept_button.Disable()
             return
         self.result=result
         try:
             self._refresh_preview_bitmap()
             self.status.SetLabel("{} × {} traced pixels".format(*self.result.pixel_size))
-            if button is not None: button.Enable()
+            self.accept_button.Enable()
         except Exception as caught:
             self.result=None; self.status.SetLabel(str(caught))
-            if button is not None: button.Disable()
+            self.accept_button.Disable()
 
     def _on_preview_size(self, event):
         if self.accepts_background_results() and self.result is not None:
@@ -389,11 +486,14 @@ class SettingsDialog(AsyncDialog):
         system_font_paths=None,
         initial_page: int = 0,
     ):
+        # Display scaling leaves less room, and the buttons at the bottom must
+        # not end up behind the taskbar.
+        display = wx.GetClientDisplayRect()
         super().__init__(
             parent,
             title="Kobee Studio Settings",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
-            size=wx.Size(980, 700),
+            size=wx.Size(min(980, display.width - 50), min(700, display.height - 50)),
         )
         self.preferences_store = preferences_store
         self.profile_store = profile_store
@@ -430,7 +530,12 @@ class SettingsDialog(AsyncDialog):
         self.Bind(wx.EVT_TIMER, self._on_font_preview_timer, self._font_preview_timer)
 
         root = wx.BoxSizer(wx.VERTICAL)
+        body = wx.BoxSizer(wx.HORIZONTAL)
+        root.Add(body, 1, wx.EXPAND)
+        self.sidebar = SettingsSidebar(self)
+        body.Add(self.sidebar, 0, wx.EXPAND)
         self.notebook = wx.Simplebook(self)
+        body.Add(self.notebook, 1, wx.EXPAND)
         self.general_page = SettingsPage(self.notebook)
         self.profile_page = SettingsPage(self.notebook)
         self.fonts_page = SettingsPage(self.notebook)
@@ -463,11 +568,12 @@ class SettingsDialog(AsyncDialog):
         asset_tabs = wx.BoxSizer(wx.HORIZONTAL)
         self._asset_page_buttons = []
         for index, label in enumerate(("Icons & graphics", "Quick labels")):
-            button = ThemedActionButton(self.assets_page, label, lambda page=index: self._select_asset_page(page), primary=index == 0)
+            button = KobeeTab(self.assets_page, label, lambda page=index: self._select_asset_page(page), kind="sub")
             self._asset_page_buttons.append(button)
-            asset_tabs.Add(button, 0, wx.RIGHT, 6)
-        asset_root.Add(asset_tabs, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 4)
-        asset_root.Add(self.asset_book, 1, wx.EXPAND | wx.TOP, 4)
+            asset_tabs.Add(button, 0)
+        asset_root.Add(asset_tabs, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN - KobeeTab.GAPS["sub"])
+        asset_root.Add(self._line(self.assets_page), 0, wx.EXPAND)
+        asset_root.Add(self.asset_book, 1, wx.EXPAND)
         self.assets_page.SetSizer(asset_root)
         for page in (self.library_backup_page, self.library_visibility_page, self.library_health_page):
             self.library_book.AddPage(page, "")
@@ -475,29 +581,32 @@ class SettingsDialog(AsyncDialog):
         library_tabs = wx.BoxSizer(wx.HORIZONTAL)
         self._library_page_buttons = []
         for index, label in enumerate(("Backup & reset", "Bundled visibility", "Data health")):
-            button = ThemedActionButton(self.library_page, label, lambda page=index: self._select_library_page(page), primary=index == 0)
+            button = KobeeTab(self.library_page, label, lambda page=index: self._select_library_page(page), kind="sub")
             self._library_page_buttons.append(button)
-            library_tabs.Add(button, 0, wx.RIGHT, 6)
-        library_root.Add(library_tabs, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 4)
-        library_root.Add(self.library_book, 1, wx.EXPAND | wx.TOP, 4)
+            library_tabs.Add(button, 0)
+        library_root.Add(library_tabs, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN - KobeeTab.GAPS["sub"])
+        library_root.Add(self._line(self.library_page), 0, wx.EXPAND)
+        library_root.Add(self.library_book, 1, wx.EXPAND)
         self.library_page.SetSizer(library_root)
         for page in (self.general_page, self.profile_page, self.fonts_page, self.assets_page, self.components_page, self.project_data_page, self.library_page, self.info_page):
             self.notebook.AddPage(page, "")
         self._page_buttons = []
-        page_tabs = wx.WrapSizer(wx.HORIZONTAL)
+        page_tabs = wx.BoxSizer(wx.VERTICAL)
+        page_tabs.AddSpacer(64)
         for index, label in enumerate(("General", "Profiles", "Fonts", "Asset library", "Component presets", "Project Data", "Data & backup", "About")):
-            button = ThemedActionButton(self, label, lambda page=index: self._select_page(page), primary=index == 0)
+            button = KobeeTab(self.sidebar, label, lambda page=index: self._select_page(page), kind="side")
             self._page_buttons.append(button)
-            page_tabs.Add(button, 0, wx.RIGHT, 6)
-        root.Add(page_tabs, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
-        root.Add(self.notebook, 1, wx.EXPAND | wx.ALL, 10)
-        buttons = wx.BoxSizer(wx.HORIZONTAL)
-        buttons.AddStretchSpacer(1)
-        buttons.Add(ThemedActionButton(self, "Cancel", lambda: self.EndModal(wx.ID_CANCEL)), 0, wx.RIGHT, 8)
-        buttons.Add(ThemedActionButton(self, "Save settings", self._on_ok, primary=True), 0)
-        root.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+            page_tabs.Add(button, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 0)
+            page_tabs.AddSpacer(4)
+        inset = wx.BoxSizer(wx.HORIZONTAL)
+        inset.Add(page_tabs, 1, wx.LEFT | wx.RIGHT, 14)
+        self.sidebar.SetSizer(inset)
+        add_dialog_footer(self, root, "Save settings", self._on_ok)
         self.SetSizer(root)
-        self.SetMinSize(wx.Size(620, 460))
+        # The whole side menu and the footer must fit. Linux counts the title
+        # bar in the window's size, hence the extra room.
+        menu_height = self.sidebar.GetBestSize().height + 62 + 40
+        self.SetMinSize(wx.Size(620, max(460, menu_height)))
 
         self._build_general_page()
         self._build_profile_page()
@@ -514,40 +623,30 @@ class SettingsDialog(AsyncDialog):
     def _select_page(self, index):
         self.notebook.ChangeSelection(index)
         page = self.notebook.GetCurrentPage()
-        page.Layout()
         if isinstance(page, SettingsPage):
-            page.FitInside()
+            page.fit()
+        else:
+            page.Layout()
         for button_index, button in enumerate(self._page_buttons):
-            button.primary = button_index == index
-            button.Refresh(False)
+            button.set_active(button_index == index)
 
     def _select_asset_page(self, index):
         self.asset_book.ChangeSelection(index)
         page = self.asset_book.GetCurrentPage()
-        page.Layout()
-        page.FitInside()
+        page.fit()
         for button_index, button in enumerate(self._asset_page_buttons):
-            button.primary = button_index == index
-            button.Refresh(False)
+            button.set_active(button_index == index)
 
     def _select_library_page(self, index):
         self.library_book.ChangeSelection(index)
         page = self.library_book.GetCurrentPage()
-        page.Layout()
-        page.FitInside()
+        page.fit()
         for button_index, button in enumerate(self._library_page_buttons):
-            button.primary = button_index == index
-            button.Refresh(False)
+            button.set_active(button_index == index)
 
     def _apply_theme(self):
-        dark = is_dark_mode(wx)
-        palette = {
-            "window": wx.Colour(27, 26, 24) if dark else wx.Colour(239, 239, 237),
-            "surface": wx.Colour(39, 37, 34) if dark else wx.Colour(248, 248, 246),
-            "active": wx.Colour(71, 66, 58) if dark else wx.Colour(255, 255, 253),
-            "text": wx.Colour(245, 242, 236) if dark else wx.Colour(34, 33, 30),
-            "muted": wx.Colour(181, 175, 165) if dark else wx.Colour(113, 108, 100),
-        }
+        colours = design_colours(wx)
+        palette = {**colours, "surface": colours["panel"], "active": colours["field"]}
         self.SetBackgroundColour(palette["window"])
         self.notebook.SetBackgroundColour(palette["surface"])
         for page in (self.general_page, self.profile_page, self.fonts_page, self.assets_page, self.upload_page, self.quick_labels_page, self.components_page, self.library_page, self.library_backup_page, self.library_visibility_page, self.library_health_page, self.info_page):
@@ -566,28 +665,28 @@ class SettingsDialog(AsyncDialog):
 
     @staticmethod
     def _heading(parent, text):
-        heading = wx.StaticText(parent, label=text)
-        font = heading.GetFont().Bold()
-        font.SetPointSize(font.GetPointSize() + 2)
-        heading.SetFont(font)
-        return heading
+        return styled_text(parent, text, scale=1.9, weight="medium")
+
+    @staticmethod
+    def _section(parent, text):
+        return styled_text(parent, text, scale=1.2, weight="medium")
+
+    @staticmethod
+    def _line(parent):
+        return Hairline(parent)
 
     def _build_general_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
         self.general_page.SetSizer(root)
-        root.Add(self._heading(self.general_page, "Application preferences"), 0, wx.ALL, 14)
-        helper = wx.StaticText(
-            self.general_page,
-            label="Appearance applies when the editor is next opened. Dimensions remain stored in millimetres.",
-        )
-        helper.Wrap(580)
-        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        grid = wx.FlexGridSizer(0, 2, 10, 12)
-        grid.AddGrowableCol(1)
-        root.Add(grid, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.general_page, "Application preferences"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
+        helper = self.general_page.note("Appearance applies when the editor is next opened. Dimensions remain stored in millimetres.")
+        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        grid = FieldFlow()
+        root.Add(grid, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
 
         preferences = self.preferences_store.load()
-        grid.Add(wx.StaticText(self.general_page, label="Appearance"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.appearance_choice = ThemedChoice(
             self.general_page,
             choices=("Follow system", "Light", "Dark"),
@@ -595,30 +694,30 @@ class SettingsDialog(AsyncDialog):
         self.appearance_choice.SetStringSelection(
             {"system": "Follow system", "light": "Light", "dark": "Dark"}[preferences.appearance]
         )
-        grid.Add(self.appearance_choice, 1, wx.EXPAND)
+        grid.add_field(_labelled(self.general_page, "Appearance"), self.appearance_choice)
 
-        grid.Add(wx.StaticText(self.general_page, label="Measurement display"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.unit_choice = ThemedChoice(self.general_page, choices=("Millimetres (mm)", "Mils (mil)"))
         self.unit_choice.SetStringSelection(
             "Mils (mil)" if preferences.measurement_unit is MeasurementUnit.MILS else "Millimetres (mm)"
         )
-        grid.Add(self.unit_choice, 1, wx.EXPAND)
+        self.unit_choice.Bind(wx.EVT_CHOICE, lambda event: self._refresh_components())
+        grid.add_field(_labelled(self.general_page, "Measurement display"), self.unit_choice)
 
     def _build_profile_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
         self.profile_page.SetSizer(root)
-        root.Add(self._heading(self.profile_page, "Saved profiles"), 0, wx.ALL, 14)
-        top = wx.BoxSizer(wx.HORIZONTAL)
-        top.Add(wx.StaticText(self.profile_page, label="Module"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.profile_page, "Saved profiles"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
         self.module_choice = ThemedChoice(self.profile_page, choices=tuple(MODULE_BY_LABEL))
         self.module_choice.SetStringSelection(MODULE_LABELS.get(self.current_module, "Labels"))
         self.module_choice.Bind(wx.EVT_CHOICE, self._on_profile_module_changed)
-        top.Add(self.module_choice, 1)
-        root.Add(top, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        fields = FieldFlow(); fields.add_field(_labelled(self.profile_page, "Module"), self.module_choice, wide=True)
+        root.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN); root.AddSpacer(13)
 
         self.profile_list = ThemedListBox(self.profile_page)
-        root.Add(self.profile_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        root.Add(self.profile_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for label, handler in (
             ("Set default", self._set_default_profile),
             ("Clear default", self._clear_default_profile),
@@ -626,12 +725,11 @@ class SettingsDialog(AsyncDialog):
         ):
             button = ThemedActionButton(self.profile_page, label, lambda handler=handler: handler(None))
             actions.Add(button, 0, wx.RIGHT, 6)
-        root.Add(actions, 0, wx.ALL, 14)
-        note = wx.StaticText(
-            self.profile_page,
-            label="Save and recall profiles from each editor tool. Set one default here to use it for new artwork; without one, the app’s standard defaults are used.",
+        root.Add(actions, 0, wx.ALL, PAGE_MARGIN)
+        note = self.profile_page.note(
+            "Save and recall profiles from each editor tool. Set one default here to use it for new artwork; without one, the app’s standard defaults are used.",
         )
-        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         self._refresh_profiles()
 
     def _profile_module(self) -> str:
@@ -648,10 +746,8 @@ class SettingsDialog(AsyncDialog):
         default_id = self.profile_store.default_id(module)
         self._profiles = self.profile_store.list(module)
         self.profile_list.Set(
-            tuple(
-                "{}{}".format(profile.name, "  [default]" if profile.profile_id == default_id else "")
-                for profile in self._profiles
-            )
+            tuple(profile.name for profile in self._profiles),
+            tuple("Default" if profile.profile_id == default_id else "" for profile in self._profiles),
         )
         for index, profile in enumerate(self._profiles):
             if profile.profile_id == select_id:
@@ -670,20 +766,20 @@ class SettingsDialog(AsyncDialog):
             self.profile_store.set_default(profile.module, profile.profile_id)
             self._refresh_profiles(profile.profile_id)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not set default", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not set default", wx.OK | wx.ICON_ERROR, self)
 
     def _clear_default_profile(self, event):
         try:
             self.profile_store.set_default(self._profile_module(), None)
             self._refresh_profiles()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not clear default", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not clear default", wx.OK | wx.ICON_ERROR, self)
 
     def _delete_profile(self, event):
         profile = self._selected_profile()
         if profile is None:
             return
-        answer = wx.MessageBox(
+        answer = message_box(
             "Delete the profile “{}”?".format(profile.name),
             "Delete profile",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -695,7 +791,7 @@ class SettingsDialog(AsyncDialog):
             self.profile_store.delete(profile.module, profile.profile_id)
             self._refresh_profiles()
         except (OSError, ValueError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not delete profile", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete profile", wx.OK | wx.ICON_ERROR, self)
 
     def _build_fonts_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
@@ -704,86 +800,98 @@ class SettingsDialog(AsyncDialog):
         heading_row.Add(self._heading(self.fonts_page, "Typeface library"), 1, wx.ALIGN_CENTER_VERTICAL)
         self.refresh_catalog_button = ThemedActionButton(self.fonts_page, "Refresh Google catalog", self._refresh_font_catalog_online)
         heading_row.Add(self.refresh_catalog_button, 0)
-        root.Add(heading_row, 0, wx.EXPAND | wx.ALL, 14)
-        help_text = wx.StaticText(
-            self.fonts_page,
-            label="Find fonts in your chosen source, add the faces you want to use, then manage favourites in the activated Kobee fonts list.",
-        )
-        help_text.Wrap(500)
-        root.Add(help_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        root.AddSpacer(16)
+        root.Add(heading_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(4)
+        help_text = self.fonts_page.note("Find fonts, add the faces you want, then mark your favourites.")
+        root.Add(help_text, 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(12)
 
         columns = wx.BoxSizer(wx.HORIZONTAL)
         self._font_columns = columns
         self.fonts_page.Bind(wx.EVT_SIZE, self._on_fonts_page_size)
-        available_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Find fonts")
-        source_row = wx.BoxSizer(wx.HORIZONTAL)
-        source_row.Add(wx.StaticText(self.fonts_page, label="Source"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_source_choice = ThemedChoice(self.fonts_page, choices=("Google Fonts", "System fonts"))
+        page = self.fonts_page
+        available_box = wx.BoxSizer(wx.VERTICAL)
+        available_box.Add(self._section(page, "Find fonts"), 0, wx.BOTTOM, 10)
+        source_fields = FieldFlow()
+        self.font_source_choice = ThemedChoice(page, choices=("Google Fonts", "System fonts"))
         self.font_source_choice.SetSelection(0)
         self.font_source_choice.Bind(wx.EVT_CHOICE, self._on_font_source_changed)
-        source_row.Add(self.font_source_choice, 1)
-        available_box.Add(source_row, 0, wx.EXPAND | wx.ALL, 8)
-        available_box.Add(wx.StaticText(self.fonts_page, label="Search available families"), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
-        self.font_search = wx.SearchCtrl(self.fonts_page, style=wx.TE_PROCESS_ENTER)
-        self.font_search.SetDescriptiveText("Search the selected source")
+        source_fields.add_field(_labelled(page, "Source"), self.font_source_choice)
+        self.font_search = ThemedTextField(page)
+        self.font_search.SetDescriptiveText("Family name")
         self.font_search.Bind(wx.EVT_TEXT, self._on_font_search_changed)
-        available_box.Add(self.font_search, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.font_symbol_filter = ThemedCheckBox(self.fonts_page, label="Likely to include Ω / math symbols (Google tags)")
-        self.font_symbol_filter.SetToolTip("A fast Google metadata filter. Exact symbol coverage is shown after selecting a face.")
+        source_fields.add_field(_labelled(page, "Search"), self.font_search)
+        available_box.Add(source_fields, 0, wx.EXPAND)
+        self.font_symbol_filter = ThemedCheckBox(page, label="Likely to include Ω / math symbols")
+        self.font_symbol_filter.SetToolTip("A fast filter that uses Google's own tags. Exact symbol coverage is shown after selecting a face.")
         self.font_symbol_filter.Bind(wx.EVT_CHECKBOX, self._on_font_symbol_filter_changed)
-        available_box.Add(self.font_symbol_filter, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.available_font_list = ThemedListBox(self.fonts_page)
-        self.available_font_list.SetMinSize(wx.Size(330, 230))
+        available_box.Add(self.font_symbol_filter, 0, wx.TOP, 8)
+        self.available_font_list = ThemedListBox(page)
+        self.available_font_list.SetMinSize(wx.Size(200, 200))
         # Compatibility alias retained for saved UI checks and third-party
         # customizations that used the former catalog control name.
         self.font_catalog_list = self.available_font_list
         self.available_font_list.Bind(wx.EVT_LISTBOX, self._on_available_font_selection)
-        available_box.Add(self.available_font_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-        self.available_action_button = ThemedActionButton(self.fonts_page, "Install selected Google faces…", self._activate_selected_font, primary=True)
+        available_box.Add(self.available_font_list, 1, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
+        self.available_action_button = ThemedActionButton(page, "Install selected Google faces…", self._activate_selected_font)
         self.available_action_button.Enable(False)
-        available_box.Add(self.available_action_button, 0, wx.ALIGN_RIGHT | wx.ALL, 8)
-        columns.Add(available_box, 1, wx.EXPAND | wx.RIGHT, 7)
+        available_box.Add(self.available_action_button, 0)
+        columns.Add(available_box, 1, wx.EXPAND | wx.RIGHT, 0)
+        columns.Add(PAGE_MARGIN, PAGE_MARGIN)  # also between the lists when stacked
 
-        active_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Activated Kobee fonts")
-        active_note = wx.StaticText(self.fonts_page, label="System and Google fonts you add here appear in Kobee's typeface picker. Built-in fonts are always available.")
-        active_note.Wrap(380)
-        active_box.Add(active_note, 0, wx.EXPAND | wx.ALL, 8)
-        self.activated_font_list = ThemedListBox(self.fonts_page)
-        self.activated_font_list.SetMinSize(wx.Size(330, 230))
+        active_box = wx.BoxSizer(wx.VERTICAL)
+        active_box.Add(self._section(page, "Activated Kobee fonts"), 0, wx.BOTTOM, 10)
+        self._active_note = _labelled(page, "")
+        active_box.Add(self._active_note, 0, wx.EXPAND)
+        self.activated_font_list = ThemedListBox(page)
+        self.activated_font_list.SetMinSize(wx.Size(200, 200))
         # See the matching source-list alias above. Keep the old public
         # attribute available while the page now presents activated fonts.
         self.installed_font_list = self.activated_font_list
         self.activated_font_list.Bind(wx.EVT_LISTBOX, self._on_activated_font_selection)
-        active_box.Add(self.activated_font_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        active_box.Add(self.activated_font_list, 1, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
         active_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
-        self.font_favourite_button = ThemedActionButton(self.fonts_page, "Add favourite", self._toggle_activated_favourite)
-        self.deactivate_font_button = ThemedActionButton(self.fonts_page, "Remove from Kobee", self._deactivate_selected_font)
-        self.repair_font_button = ThemedActionButton(self.fonts_page, "Repair missing", self._repair_activated_font)
-        active_actions.Add(self.font_favourite_button, 0, wx.RIGHT, 6)
-        active_actions.Add(self.deactivate_font_button, 0, wx.RIGHT, 6)
-        active_actions.Add(self.repair_font_button, 0)
-        active_box.Add(active_actions, 0, wx.EXPAND | wx.ALL, 8)
-        columns.Add(active_box, 1, wx.EXPAND | wx.LEFT, 7)
-        root.Add(columns, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
+        self.font_favourite_button = ThemedActionButton(page, "Add favourite", self._toggle_activated_favourite)
+        self.deactivate_font_button = ThemedActionButton(page, "Remove", self._deactivate_selected_font)
+        self.repair_font_button = ThemedActionButton(page, "Repair missing", self._repair_activated_font)
+        for button in (self.font_favourite_button, self.deactivate_font_button, self.repair_font_button):
+            active_actions.Add(button, 0, wx.RIGHT, 5)
+        active_box.Add(active_actions, 0, wx.EXPAND)
+        columns.Add(active_box, 1, wx.EXPAND)
+        root.Add(columns, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(14)
 
-        preview_box = wx.StaticBoxSizer(wx.VERTICAL, self.fonts_page, "Preview selected font")
-        preview_controls = wx.BoxSizer(wx.HORIZONTAL)
-        preview_controls.Add(wx.StaticText(self.fonts_page, label="Face"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_face_choice = ThemedChoice(self.fonts_page, choices=("Regular",))
-        self.font_face_choice.SetMinSize(wx.Size(150, 30))
+        # The sample is drawn on the board, as it would look when placed.
+        strip = SurfacePanel(page, "board", grid="board_grid")
+        strip_root = wx.BoxSizer(wx.HORIZONTAL)
+        strip.SetSizer(strip_root)
+        fields = wx.BoxSizer(wx.VERTICAL)
+        fields.Add(styled_text(strip, "Preview", "on_board", 1.2, "medium"), 0, wx.BOTTOM, 10)
+        self.font_face_choice = ThemedChoice(strip, choices=("Regular",), on_board=True)
         self.font_face_choice.Bind(wx.EVT_CHOICE, self._on_font_preview_changed)
-        preview_controls.Add(self.font_face_choice, 0, wx.RIGHT, 10)
-        preview_controls.Add(wx.StaticText(self.fonts_page, label="Sample"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.font_preview_text = wx.TextCtrl(self.fonts_page, value="R1  10kΩ  4.7µF  ±1°")
-        self.font_preview_text.SetMaxLength(80)
+        self.font_preview_text = ThemedTextField(strip, value="R1  10kΩ  4.7µF  ±1°", on_board=True)
+        self.font_preview_text.editor.SetMaxLength(80)
         self.font_preview_text.Bind(wx.EVT_TEXT, self._on_font_preview_changed)
-        preview_controls.Add(self.font_preview_text, 1)
-        preview_box.Add(preview_controls, 0, wx.EXPAND | wx.ALL, 8)
-        self.font_preview = FontPreviewPanel(self.fonts_page)
-        preview_box.Add(self.font_preview, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        root.Add(preview_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 14)
-        self.font_status = wx.StaticText(self.fonts_page, label="Select a font from either column to preview it.")
-        root.Add(self.font_status, 0, wx.ALL, 14)
+        for label, control in (("Face", self.font_face_choice), ("Sample", self.font_preview_text)):
+            row = wx.BoxSizer(wx.HORIZONTAL)
+            caption = styled_text(strip, label, "on_board", 0.93)
+            caption.SetMinSize(wx.Size(54, -1))
+            row.Add(caption, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+            control.SetName(label)
+            control.SetMinSize(wx.Size(150, 34))
+            row.Add(control, 0)
+            fields.Add(row, 0, wx.BOTTOM, 8)
+        strip_root.Add(fields, 0, wx.LEFT | wx.TOP, 16)
+        strip_root.InsertSpacer(0, PAGE_MARGIN - 16)
+        shown = wx.BoxSizer(wx.VERTICAL)
+        self.font_preview = FontPreviewPanel(strip)
+        shown.Add(self.font_preview, 1, wx.EXPAND)
+        self.font_status = StatusText(strip, "Select a font from either column to preview it.")
+        self.font_status.SetMinSize(wx.Size(60, -1))
+        shown.Add(self.font_status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        strip_root.Add(shown, 1, wx.EXPAND)
+        root.Add(strip, 0, wx.EXPAND)
         self._font_catalog = self.font_store.load_catalog()
         self._visible_font_catalog = ()
         self._visible_system_fonts = ()
@@ -793,7 +901,14 @@ class SettingsDialog(AsyncDialog):
         self._refresh_activated_fonts()
 
     def _on_fonts_page_size(self, event):
-        orientation = wx.VERTICAL if self.fonts_page.GetClientSize().width < 900 else wx.HORIZONTAL
+        width = self.fonts_page.GetClientSize().width
+        orientation = wx.VERTICAL if width < 620 else wx.HORIZONTAL
+        room = width - 2 * PAGE_MARGIN
+        set_wrapped_label(
+            self._active_note,
+            "Fonts you add here appear in Kobee's typeface picker. Built-in fonts are always available.",
+            max(180, room if orientation == wx.VERTICAL else (room - PAGE_MARGIN) // 2),
+        )
         if self._font_columns.GetOrientation() != orientation:
             self._font_columns.SetOrientation(orientation)
             self.fonts_page.Layout()
@@ -813,8 +928,9 @@ class SettingsDialog(AsyncDialog):
                 and (not symbols_only or catalog_family_likely_supports_symbols(item))
             )
             self.available_font_list.Set(tuple(
-                "{}  ·  {}".format(item.get("family", "Unnamed"), item.get("category", "Google Fonts"))
-                for item in self._visible_font_catalog
+                str(item.get("family", "Unnamed")) for item in self._visible_font_catalog
+            ), tuple(
+                str(item.get("category", "")) for item in self._visible_font_catalog
             ))
             if selected_name:
                 for index, item in enumerate(self._visible_font_catalog):
@@ -829,9 +945,8 @@ class SettingsDialog(AsyncDialog):
             self._visible_system_fonts = tuple(
                 name for name in self._system_font_names if query in name.casefold()
             )
-            self.available_font_list.Set(tuple(
-                "{}{}".format(name, "  ·  Already activated" if name in self._enabled_system_font_names else "")
-                for name in self._visible_system_fonts
+            self.available_font_list.Set(self._visible_system_fonts, tuple(
+                "Added" if name in self._enabled_system_font_names else "" for name in self._visible_system_fonts
             ))
             if selected_name in self._visible_system_fonts:
                 self.available_font_list.SetSelection(self._visible_system_fonts.index(selected_name))
@@ -889,11 +1004,10 @@ class SettingsDialog(AsyncDialog):
         for face in self.font_store.records():
             items.append({"kind": "google", "renderer": face.renderer_name, "face": face, "label": "Google · {}".format(face.display_name)})
         self._activated_fonts = tuple(items)
-        labels = tuple(
-            "{}{}".format(item["label"], "  ★" if item["renderer"] in self._favourite_font_names else "")
-            for item in self._activated_fonts
+        self.activated_font_list.Set(
+            tuple(item["label"] for item in self._activated_fonts),
+            tuple("★" if item["renderer"] in self._favourite_font_names else "" for item in self._activated_fonts),
         )
-        self.activated_font_list.Set(labels)
         for index, item in enumerate(self._activated_fonts):
             if item["renderer"] == selected_renderer:
                 self.activated_font_list.SetSelection(index)
@@ -914,8 +1028,8 @@ class SettingsDialog(AsyncDialog):
             self.font_favourite_button.SetLabel(
                 "Remove favourite" if item["renderer"] in self._favourite_font_names else "Add favourite"
             )
-            self.deactivate_font_button.SetLabel(
-                "Remove from Kobee" if item["kind"] == "system" else "Remove downloaded font"
+            self.deactivate_font_button.SetToolTip(
+                "Remove from Kobee" if item["kind"] == "system" else "Remove the downloaded font"
             )
 
     def _on_available_font_selection(self, event):
@@ -1099,7 +1213,7 @@ class SettingsDialog(AsyncDialog):
     def _activate_selected_font(self, event=None):
         selected = self._selected_available_font()
         if selected is None:
-            wx.MessageBox("Select a font from the left column first.", "Choose a font", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Select a font from the left column first.", "Choose a font", wx.OK | wx.ICON_INFORMATION, self)
             return
         if not self._using_google_fonts():
             self._enabled_system_font_names.add(str(selected))
@@ -1158,7 +1272,7 @@ class SettingsDialog(AsyncDialog):
     def _install_font_faces(self, event):
         selection = self.available_font_list.GetSelection()
         if not 0 <= selection < len(self._visible_font_catalog):
-            wx.MessageBox(
+            message_box(
                 "Select a Google Font family from the Available families list first.",
                 "Choose a font family", wx.OK | wx.ICON_INFORMATION, self,
             )
@@ -1166,12 +1280,18 @@ class SettingsDialog(AsyncDialog):
         family = self._visible_font_catalog[selection]
         face_keys = self._font_face_keys(family)
         choices = tuple(self._font_face_label(key) for key in face_keys)
-        chooser = wx.MultiChoiceDialog(self, "Choose one or more faces to install", str(family.get("family", "Google Font")), choices)
+        chooser = TickPrompt(self, "Choose one or more faces to install", str(family.get("family", "Google Font")), choices)
+        if len(choices) == 1:
+            chooser.SetSelections([0])
         try:
             if chooser.ShowModal() != wx.ID_OK:
                 return
             if not chooser.GetSelections():
                 self.font_status.SetLabel("No faces selected; nothing was downloaded.")
+                message_box(
+                    "No faces were ticked, so nothing was installed.",
+                    "Install font", wx.OK | wx.ICON_INFORMATION, self,
+                )
                 return
             selected = tuple(face_keys[index] for index in chooser.GetSelections())
         finally: chooser.Destroy()
@@ -1195,12 +1315,12 @@ class SettingsDialog(AsyncDialog):
         )
         self.font_status.SetLabel(message)
         if failures:
-            wx.MessageBox(
+            message_box(
                 "Some selected Google Font faces could not be installed.\n\n{}".format("\n".join(failures)),
                 "Font download issue", wx.OK | wx.ICON_WARNING, self,
             )
         elif installed:
-            wx.MessageBox(
+            message_box(
                 "Installed {} face(s). They are now available in Kobee's typeface pickers.".format(len(installed)),
                 "Google Fonts", wx.OK | wx.ICON_INFORMATION, self,
             )
@@ -1227,7 +1347,7 @@ class SettingsDialog(AsyncDialog):
             self.font_status.SetLabel("{} was removed from Kobee's activated system fonts.".format(item["renderer"]))
             return
         face = item["face"]
-        if wx.MessageBox(
+        if message_box(
             "Remove downloaded Google Font “{}” from Kobee?".format(face.display_name),
             "Remove downloaded font", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self,
         ) != wx.YES:
@@ -1239,38 +1359,53 @@ class SettingsDialog(AsyncDialog):
             self._refresh_activated_fonts()
             self.font_status.SetLabel("Removed {} from Kobee.".format(face.display_name))
         except (OSError, LookupError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not remove font", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not remove font", wx.OK | wx.ICON_ERROR, self)
 
     def _build_components_page(self):
         root = wx.BoxSizer(wx.VERTICAL); self.components_page.SetSizer(root)
-        root.Add(self._heading(self.components_page, "Custom component dimensions"), 0, wx.ALL, 14)
-        row = wx.BoxSizer(wx.HORIZONTAL); row.Add(wx.StaticText(self.components_page, label="Scope"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.components_page, "Custom component dimensions"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
         scopes = ["My library"] + (["This project"] if self.project_component_store is not None else [])
         self.component_scope = ThemedChoice(self.components_page, choices=scopes); self.component_scope.SetSelection(0)
         self.component_scope.Bind(wx.EVT_CHOICE, lambda event: self._refresh_components())
-        row.Add(self.component_scope, 0); root.Add(row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        self.component_list = ThemedListBox(self.components_page); root.Add(self.component_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
+        fields = FieldFlow(); fields.add_field(_labelled(self.components_page, "Scope"), self.component_scope, wide=True)
+        root.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN); root.AddSpacer(13)
+        self.component_list = ThemedListBox(self.components_page); root.Add(self.component_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for title, handler in (("Add preset…", self._add_component), ("Edit selected…", self._edit_component), ("Delete selected", self._delete_component)):
             actions.Add(ThemedActionButton(self.components_page, title, handler), 0, wx.RIGHT, 6)
-        root.Add(actions, 0, wx.ALL, 14); self._refresh_components()
+        root.Add(actions, 0, wx.ALL, PAGE_MARGIN); self._refresh_components()
+
+    def _measurement_unit(self):
+        """The unit chosen on the General page, also before it is saved."""
+        return MeasurementUnit.MILS if self.unit_choice.GetStringSelection() == "Mils (mil)" else MeasurementUnit.MILLIMETRES
 
     def _component_store(self):
         return self.project_component_store if self.component_scope.GetStringSelection() == "This project" and self.project_component_store is not None else self.global_component_store
 
     def _refresh_components(self):
         self._components = self._component_store().list()
-        self.component_list.Set(tuple("{}  ·  {:.2f} × {:.2f} mm  ·  {}".format(item.name, item.width_mm, item.height_mm, item.scope) for item in self._components))
+        unit = self._measurement_unit()
+        self.component_list.Set(
+            tuple(item.name for item in self._components),
+            tuple(
+                "{:.{digits}f} × {:.{digits}f} {}".format(
+                    from_millimetres(item.width_mm, unit), from_millimetres(item.height_mm, unit), unit.value,
+                    digits=2 if unit is MeasurementUnit.MILLIMETRES else 1,
+                ) for item in self._components
+            ),
+        )
 
     def _component_dialog(self, preset=None):
-        dialog = ComponentPresetDetailsDialog(self, preset)
+        dialog = ComponentPresetDetailsDialog(self, preset, self._measurement_unit())
         try:
             if dialog.ShowModal() != wx.ID_OK: return
             saved = self._component_store().save(*dialog.values(), preset_id=preset.preset_id if preset else None)
             self.restart_editor = True; self._refresh_components()
             for index, item in enumerate(self._components):
                 if item.preset_id == saved.preset_id: self.component_list.SetSelection(index)
-        except (OSError, ValueError) as error: wx.MessageBox(str(error), "Could not save component preset", wx.OK | wx.ICON_ERROR, self)
+        except (OSError, ValueError) as error: message_box(str(error), "Could not save component preset", wx.OK | wx.ICON_ERROR, self)
         finally: dialog.Destroy()
 
     def _add_component(self, event=None): self._component_dialog()
@@ -1281,46 +1416,46 @@ class SettingsDialog(AsyncDialog):
         index = self.component_list.GetSelection()
         if not 0 <= index < len(self._components): return
         item = self._components[index]
-        if wx.MessageBox("Delete component preset “{}”?".format(item.name), "Delete preset", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
+        if message_box("Delete component preset “{}”?".format(item.name), "Delete preset", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES: return
         try: self._component_store().delete(item.preset_id); self.restart_editor = True; self._refresh_components()
-        except (OSError, LookupError, ValueError) as error: wx.MessageBox(str(error), "Could not delete preset", wx.OK | wx.ICON_ERROR, self)
+        except (OSError, LookupError, ValueError) as error: message_box(str(error), "Could not delete preset", wx.OK | wx.ICON_ERROR, self)
 
     def _build_upload_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
         self.upload_page.SetSizer(root)
-        root.Add(self._heading(self.upload_page, "Custom SVG assets"), 0, wx.ALL, 14)
-        filters = wx.BoxSizer(wx.HORIZONTAL)
-        filters.Add(wx.StaticText(self.upload_page, label="Scope"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.upload_page, "Custom SVG assets"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
+        filters = FieldFlow()
         scopes = ["My library"]
         if self.project_asset_store is not None:
             scopes.append("This project")
         self.scope_choice = ThemedChoice(self.upload_page, choices=scopes)
-        self.scope_choice.SetMinSize(wx.Size(142, 30))
         self.scope_choice.SetSelection(0)
         self.scope_choice.Bind(wx.EVT_CHOICE, self._on_upload_filter_changed)
-        filters.Add(self.scope_choice, 0, wx.RIGHT, 14)
-        filters.Add(wx.StaticText(self.upload_page, label="Type"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        filters.add_field(_labelled(self.upload_page, "Scope"), self.scope_choice)
         namespace_choices = ("Icons", "Graphics")
         self.namespace_choice = ThemedChoice(self.upload_page, choices=namespace_choices)
         self.namespace_choice.SetSelection(0)
         self.namespace_choice.Bind(wx.EVT_CHOICE, self._on_upload_filter_changed)
-        filters.Add(self.namespace_choice, 0)
-        root.Add(filters, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        filters.add_field(_labelled(self.upload_page, "Type"), self.namespace_choice)
+        root.Add(filters, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(13)
 
         asset_body = wx.BoxSizer(wx.HORIZONTAL)
         self.upload_list = ThemedListBox(self.upload_page)
+        self.upload_list.SetMinSize(wx.Size(140, 120))
         self.upload_list.Bind(wx.EVT_LISTBOX, self._on_upload_selection)
         asset_body.Add(self.upload_list, 1, wx.EXPAND | wx.RIGHT, 8)
-        preview_box = wx.StaticBoxSizer(wx.VERTICAL, self.upload_page, "Selected asset preview")
+        preview_box = wx.BoxSizer(wx.VERTICAL)
         self.asset_preview = FontPreviewPanel(self.upload_page)
-        self.asset_preview.SetMinSize(wx.Size(270, 230))
-        preview_box.Add(self.asset_preview, 1, wx.EXPAND | wx.ALL, 8)
-        self.asset_preview_status = wx.StaticText(self.upload_page, label="Select an asset to preview it")
-        self.asset_preview_status.Wrap(270)
-        preview_box.Add(self.asset_preview_status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self.asset_preview.SetMinSize(wx.Size(200, 230))
+        preview_box.Add(self.asset_preview, 1, wx.EXPAND)
+        self.asset_preview_status = _labelled(self.upload_page, "Select an asset to preview it")
+        preview_box.Add(self.asset_preview_status, 0, wx.EXPAND | wx.TOP, 8)
         asset_body.Add(preview_box, 0, wx.EXPAND)
-        root.Add(asset_body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
-        actions = wx.WrapSizer(wx.HORIZONTAL)
+        root.Add(asset_body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         upload = ThemedActionButton(self.upload_page, "Upload SVG…", lambda: self._upload_svg(None))
         self.upload_png_button = ThemedActionButton(self.upload_page, "Convert PNG…", lambda: self._upload_png(None))
         self.edit_png_button = ThemedActionButton(self.upload_page, "Edit PNG trace…", lambda: self._edit_png_trace(None))
@@ -1332,37 +1467,36 @@ class SettingsDialog(AsyncDialog):
         actions.Add(self.edit_png_button, 0, wx.RIGHT, 6)
         actions.Add(self.add_variant_button, 0, wx.RIGHT, 6)
         actions.Add(delete, 0)
-        root.Add(actions, 0, wx.ALL, 14)
+        root.Add(actions, 0, wx.ALL, PAGE_MARGIN)
         if self.project_asset_store is None:
             root.Add(
-                wx.StaticText(self.upload_page, label="Save the KiCad board to enable project-only uploads."),
+                self.upload_page.note("Save the KiCad board to enable project-only uploads."),
                 0,
                 wx.LEFT | wx.RIGHT | wx.BOTTOM,
-                14,
+                PAGE_MARGIN,
             )
         self._refresh_uploads()
 
     def _build_quick_labels_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
         self.quick_labels_page.SetSizer(root)
-        root.Add(self._heading(self.quick_labels_page, "Quick labels"), 0, wx.ALL, 14)
-        helper = wx.StaticText(self.quick_labels_page, label="Create personal or project labels here. Bundled labels are protected, so app updates never overwrite your changes.")
-        helper.Wrap(630)
-        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        scope_row = wx.BoxSizer(wx.HORIZONTAL)
-        scope_row.Add(wx.StaticText(self.quick_labels_page, label="Save in"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.quick_labels_page, "Quick labels"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
+        helper = self.quick_labels_page.note("Create personal or project labels here. Bundled labels are protected, so app updates never overwrite your changes.")
+        root.Add(helper, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         scopes = ["My library"] + (["This project"] if self.project_label_store is not None else [])
         self.label_scope_choice = ThemedChoice(self.quick_labels_page, choices=scopes)
         self.label_scope_choice.Bind(wx.EVT_CHOICE, lambda event: self._refresh_quick_labels())
-        scope_row.Add(self.label_scope_choice, 0)
-        root.Add(scope_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        fields = FieldFlow(); fields.add_field(_labelled(self.quick_labels_page, "Save in"), self.label_scope_choice, wide=True)
+        root.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN); root.AddSpacer(13)
         self.quick_label_list = ThemedListBox(self.quick_labels_page)
-        root.Add(self.quick_label_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
+        root.Add(self.quick_label_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         for title, handler in (("Add quick label…", self._add_quick_label), ("Edit selected…", self._edit_quick_label), ("Delete selected", self._delete_quick_label)):
             button = ThemedActionButton(self.quick_labels_page, title, lambda handler=handler: handler(None))
             actions.Add(button, 0, wx.RIGHT, 6)
-        root.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.TOP, 14)
+        root.Add(actions, 0, wx.ALL, PAGE_MARGIN)
         self._refresh_quick_labels()
 
     def _label_store(self) -> QuickLabelStore:
@@ -1375,7 +1509,8 @@ class SettingsDialog(AsyncDialog):
             return
         self._quick_labels = self._label_store().list()
         self.quick_label_list.Set(
-            tuple("{}  ·  {}{}".format(label.text, label.category, "  ·  " + label.symbol_id if label.symbol_id else "") for label in self._quick_labels)
+            tuple(label.text for label in self._quick_labels),
+            tuple(label.category for label in self._quick_labels),
         )
         for row, label in enumerate(self._quick_labels):
             if label.preset_id == select_id:
@@ -1394,7 +1529,7 @@ class SettingsDialog(AsyncDialog):
             saved = self._label_store().save(text, category, symbol_id, variant, label.preset_id if label else None)
             self._refresh_quick_labels(saved.preset_id)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save quick label", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save quick label", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
@@ -1410,13 +1545,13 @@ class SettingsDialog(AsyncDialog):
         label = self._selected_quick_label()
         if label is None:
             return
-        if wx.MessageBox("Delete quick label “{}”?".format(label.text), "Delete quick label", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
+        if message_box("Delete quick label “{}”?".format(label.text), "Delete quick label", wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) != wx.YES:
             return
         try:
             self._label_store().delete(label.preset_id)
             self._refresh_quick_labels()
         except (OSError, LookupError) as error:
-            wx.MessageBox(str(error), "Could not delete quick label", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete quick label", wx.OK | wx.ICON_ERROR, self)
 
     def _visibility_entries(self):
         if self._visibility_kind == "Symbols":
@@ -1429,8 +1564,7 @@ class SettingsDialog(AsyncDialog):
             (self.visibility_symbol_button, "Symbols"),
             (self.visibility_label_button, "Quick labels"),
         ):
-            button.primary = button_kind == kind
-            button.Refresh(False)
+            button.set_active(button_kind == kind)
         self._refresh_visibility()
 
     def _on_visibility_selection(self, event):
@@ -1476,98 +1610,106 @@ class SettingsDialog(AsyncDialog):
     def _build_library_page(self):
         root = wx.BoxSizer(wx.VERTICAL)
         self.library_backup_page.SetSizer(root)
-        root.Add(self._heading(self.library_backup_page, "Kobee Studio data"), 0, wx.ALL, 14)
-        info = wx.StaticText(self.library_backup_page, label="Your fonts, SVGs, component presets, quick labels, variable templates, Project Data field library, profiles, preferences, and hidden-item choices are stored outside the installed package at:\n{}".format(self.preferences_store.root))
-        info.Wrap(620)
-        root.Add(info, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        note = wx.StaticText(self.library_backup_page, label="Create a data backup to move your complete setup to another machine. Restoring a backup replaces the current Kobee Studio data after confirmation, so it is an exact restore rather than a merge. Project-local kobee-project.json files stay beside their KiCad projects and should be committed with those projects.")
-        note.Wrap(620)
-        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        actions = wx.BoxSizer(wx.HORIZONTAL)
+        root.AddSpacer(20)
+        root.Add(self._heading(self.library_backup_page, "Kobee Studio data"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        root.AddSpacer(8)
+        info = self.library_backup_page.note("Your fonts, SVGs, component presets, quick labels, variable templates, Project Data field library, profiles, preferences, and hidden-item choices are stored outside the installed package at:\n{}".format(self.preferences_store.root))
+        root.Add(info, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        note = self.library_backup_page.note("Create a data backup to move your complete setup to another machine. Restoring a backup replaces the current Kobee Studio data after confirmation, so it is an exact restore rather than a merge. Project-local kobee-project.json files stay beside their KiCad projects and should be committed with those projects.")
+        root.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         export = ThemedActionButton(self.library_backup_page, "Create data backup…", lambda: self._export_library(None))
         imported = ThemedActionButton(self.library_backup_page, "Restore data backup…", lambda: self._import_library(None))
         actions.Add(export, 0, wx.RIGHT, 6)
         actions.Add(imported, 0)
-        root.Add(actions, 0, wx.LEFT | wx.RIGHT, 14)
+        root.Add(actions, 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
         root.AddStretchSpacer(1)
-        root.Add(wx.StaticLine(self.library_backup_page), 0, wx.EXPAND | wx.ALL, 14)
-        warning = wx.StaticText(self.library_backup_page, label="Resetting removes every installed font, custom SVG, component preset, quick label, variable template, profile, preference, and hidden-item choice. Shipped defaults remain. This cannot be undone.")
-        warning.Wrap(620)
-        root.Add(warning, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        root.Add(ThemedActionButton(self.library_backup_page, "Reset data to shipped defaults…", lambda: self._reset_library(None)), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        root.Add(self._line(self.library_backup_page), 0, wx.EXPAND | wx.TOP | wx.BOTTOM, PAGE_MARGIN)
+        warning = self.library_backup_page.note("Resetting removes every installed font, custom SVG, component preset, quick label, variable template, profile, preference, and hidden-item choice. Shipped defaults remain. This cannot be undone.")
+        root.Add(warning, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        root.Add(ThemedActionButton(self.library_backup_page, "Reset data to shipped defaults…", lambda: self._reset_library(None)), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
 
         visibility_root = wx.BoxSizer(wx.VERTICAL)
         self.library_visibility_page.SetSizer(visibility_root)
-        visibility_root.Add(self._heading(self.library_visibility_page, "Bundled library visibility"), 0, wx.ALL, 14)
-        message = wx.StaticText(self.library_visibility_page, label="Hide only the shipped item you select. Linked quick labels remain available unless you explicitly hide those too.")
-        message.Wrap(620)
-        visibility_root.Add(message, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        visibility_root.AddSpacer(20)
+        visibility_root.Add(self._heading(self.library_visibility_page, "Bundled library visibility"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        visibility_root.AddSpacer(8)
+        message = self.library_visibility_page.note("Hide only the shipped item you select. Linked quick labels remain available unless you explicitly hide those too.")
+        visibility_root.Add(message, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         visibility_tabs = wx.BoxSizer(wx.HORIZONTAL)
         self._visibility_kind = "Symbols"
-        self.visibility_symbol_button = ThemedActionButton(
-            self.library_visibility_page, "Symbols", lambda: self._select_visibility_kind("Symbols"), primary=True
+        self.visibility_symbol_button = KobeeTab(
+            self.library_visibility_page, "Symbols", lambda: self._select_visibility_kind("Symbols")
         )
-        self.visibility_label_button = ThemedActionButton(
+        self.visibility_symbol_button.set_active(True)
+        self.visibility_label_button = KobeeTab(
             self.library_visibility_page, "Quick labels", lambda: self._select_visibility_kind("Quick labels")
         )
-        visibility_tabs.Add(self.visibility_symbol_button, 0, wx.RIGHT, 6)
+        visibility_tabs.AddSpacer(PAGE_MARGIN - KobeeTab.GAPS["sub"])
+        visibility_tabs.Add(self.visibility_symbol_button, 0)
         visibility_tabs.Add(self.visibility_label_button, 0)
-        visibility_root.Add(visibility_tabs, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        visibility_actions = wx.BoxSizer(wx.HORIZONTAL)
+        visibility_root.Add(visibility_tabs, 0, wx.BOTTOM, 12)
+        visibility_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         self.hide_visibility_button = ThemedActionButton(self.library_visibility_page, "Hide selected", lambda: self._set_visibility(False))
         self.show_visibility_button = ThemedActionButton(self.library_visibility_page, "Show selected", lambda: self._set_visibility(True))
         visibility_actions.Add(self.hide_visibility_button, 0, wx.RIGHT, 6)
         visibility_actions.Add(self.show_visibility_button, 0)
-        visibility_root.Add(visibility_actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        visibility_root.Add(visibility_actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         self.visibility_list = ThemedListBox(self.library_visibility_page)
         self.visibility_list.Bind(wx.EVT_LISTBOX, self._on_visibility_selection)
-        visibility_root.Add(self.visibility_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        visibility_root.Add(self.visibility_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         self._refresh_visibility()
 
         health_root = wx.BoxSizer(wx.VERTICAL)
         self.library_health_page.SetSizer(health_root)
-        health_root.Add(self._heading(self.library_health_page, "Data health"), 0, wx.ALL, 14)
-        health_note = wx.StaticText(
-            self.library_health_page,
-            label="Kobee ignores malformed or untrusted local records rather than overwriting them. Scan to see those files, then make a non-destructive recovery copy before repairing or removing anything manually.",
-        )
-        health_note.Wrap(620)
-        health_root.Add(health_note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        health_actions = wx.BoxSizer(wx.HORIZONTAL)
+        health_root.AddSpacer(20)
+        health_root.Add(self._heading(self.library_health_page, "Data health"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        health_root.AddSpacer(8)
+        health_note = self.library_health_page.note("Kobee ignores malformed or untrusted local records rather than overwriting them. Scan to see those files, then make a non-destructive recovery copy before repairing or removing anything manually.")
+        health_root.Add(health_note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        health_actions = wx.WrapSizer(wx.HORIZONTAL, flags=0)
         health_actions.Add(ThemedActionButton(self.library_health_page, "Scan now", lambda: self._refresh_data_health()), 0, wx.RIGHT, 6)
         self.backup_health_button = ThemedActionButton(self.library_health_page, "Back up listed files", lambda: self._backup_data_health())
         health_actions.Add(self.backup_health_button, 0)
-        health_root.Add(health_actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        health_root.Add(health_actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         self.data_health_list = ThemedListBox(self.library_health_page)
-        health_root.Add(self.data_health_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        health_root.Add(self.data_health_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         self._data_health_issues = ()
         self._refresh_data_health()
 
         info_root = wx.BoxSizer(wx.VERTICAL)
         self.info_page.SetSizer(info_root)
-        info_root.Add(self._heading(self.info_page, "Kobee Studio"), 0, wx.ALL, 14)
-        build = wx.StaticText(self.info_page, label="Version {}".format(__version__))
-        info_root.Add(build, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
-        help_text = wx.StaticText(self.info_page, label="Help and guides\nhttps://kobee.com.au/tutorials/kobee-studio-docs\n\nReport an issue or contribute\nhttps://github.com/mrcpuddington/kobeestudio")
-        help_text.Wrap(620)
-        info_root.Add(help_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+        info_root.AddSpacer(20)
+        info_root.Add(self._heading(self.info_page, "Kobee Studio"), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+        info_root.AddSpacer(8)
+        build = self.info_page.note("Version {}".format(__version__))
+        info_root.Add(build, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        help_text = self.info_page.note("These pages open in your web browser.")
+        info_root.Add(help_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
+        for label, address in (
+            ("Kobee Studio website…", "https://kobee.com.au/studio"),
+            ("Help and guides…", "https://kobee.com.au/tutorials/kobee-studio-docs"),
+            ("Report an issue…", "https://github.com/mrcpuddington/kobeestudio/issues"),
+            ("Source code and contributing…", "https://github.com/mrcpuddington/kobeestudio"),
+        ):
+            button = ThemedActionButton(self.info_page, label, lambda url=address: wx.LaunchDefaultBrowser(url))
+            info_root.Add(button, 0, wx.LEFT, PAGE_MARGIN)
+            info_root.AddSpacer(6)
+            info_root.Add(self.info_page.note(address), 0, wx.LEFT | wx.RIGHT, PAGE_MARGIN)
+            info_root.AddSpacer(16)
 
     def _export_library(self, event):
         if self._preferences_from_controls() != self._saved_preferences:
-            choice = wx.MessageDialog(
-                self,
+            result = message_box(
                 "You have unsaved application settings. Save them before creating the backup?",
                 "Include unsaved settings",
                 wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
+                self,
+                labels=("Save and back up", "Back up saved data"),
             )
-            try:
-                choice.SetYesNoLabels("Save and back up", "Back up saved data")
-                result = choice.ShowModal()
-            finally:
-                choice.Destroy()
-            if result == wx.ID_CANCEL:
+            if result == wx.CANCEL:
                 return
-            if result == wx.ID_YES and not self._save_preferences():
+            if result == wx.YES and not self._save_preferences():
                 return
         dialog = wx.FileDialog(
             self,
@@ -1580,9 +1722,9 @@ class SettingsDialog(AsyncDialog):
             if dialog.ShowModal() != wx.ID_OK:
                 return
             count = export_library(self.preferences_store.root, Path(dialog.GetPath()))
-            wx.MessageBox("Created a backup with {} data file(s).".format(count), "Data backup created", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Created a backup with {} data file(s).".format(count), "Data backup created", wx.OK | wx.ICON_INFORMATION, self)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            wx.MessageBox(str(error), "Could not create data backup", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not create data backup", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
@@ -1591,7 +1733,7 @@ class SettingsDialog(AsyncDialog):
         try:
             if dialog.ShowModal() != wx.ID_OK:
                 return
-            if wx.MessageBox(
+            if message_box(
                 "Restore this backup? It replaces your current Kobee Studio data, including fonts, preferences, custom SVGs, component presets, quick labels, variable templates, reusable Project Data fields, profiles, and hidden-item choices. This cannot be undone.",
                 "Replace Kobee Studio data",
                 wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -1600,22 +1742,22 @@ class SettingsDialog(AsyncDialog):
                 return
             count = restore_library(Path(dialog.GetPath()), self.preferences_store.root)
             self.restart_editor = True
-            wx.MessageBox("Restored {} data file(s). Kobee Studio will now restart to load the restored data.".format(count), "Data restored", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Restored {} data file(s). Kobee Studio will now restart to load the restored data.".format(count), "Data restored", wx.OK | wx.ICON_INFORMATION, self)
             self.EndModal(wx.ID_OK)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            wx.MessageBox(str(error), "Could not restore data backup", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not restore data backup", wx.OK | wx.ICON_ERROR, self)
         finally:
             dialog.Destroy()
 
     def _reset_library(self, event):
-        if wx.MessageBox(
-            "This removes all custom SVGs, quick labels, variable templates, reusable Project Data fields, profiles, display preferences, recovery copies, and hidden-item choices. Bundled defaults remain. Continue?",
+        if message_box(
+            "This removes all installed fonts, custom SVGs, component presets, quick labels, variable templates, reusable Project Data fields, profiles, display preferences, recovery copies, and hidden-item choices. Bundled defaults remain. Continue?",
             "Reset Kobee Studio data",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
             self,
         ) != wx.YES:
             return
-        confirm = wx.TextEntryDialog(
+        confirm = TextPrompt(
             self,
             "Type RESET to permanently remove your custom Kobee Studio data.",
             "Confirm reset to shipped defaults",
@@ -1628,10 +1770,10 @@ class SettingsDialog(AsyncDialog):
             self.preferences_store.save(preferences)
             self.preferences_changed(preferences)
             self.restart_editor = True
-            wx.MessageBox("Kobee Studio data has been reset to shipped defaults. Kobee Studio will now restart.", "Data reset", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("Kobee Studio data has been reset to shipped defaults. Kobee Studio will now restart.", "Data reset", wx.OK | wx.ICON_INFORMATION, self)
             self.EndModal(wx.ID_OK)
         except OSError as error:
-            wx.MessageBox(str(error), "Could not reset Kobee Studio data", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not reset Kobee Studio data", wx.OK | wx.ICON_ERROR, self)
         finally:
             confirm.Destroy()
 
@@ -1658,12 +1800,12 @@ class SettingsDialog(AsyncDialog):
             return
         try:
             destination = backup_data_issues(self.preferences_store.root, self._data_health_issues)
-            wx.MessageBox(
+            message_box(
                 "Copied the regular files that could be read to:\n{}\n\nOriginals were not changed. You can now inspect, repair, or remove them manually.".format(destination),
                 "Recovery copies created", wx.OK | wx.ICON_INFORMATION, self,
             )
         except OSError as error:
-            wx.MessageBox(str(error), "Could not create recovery copies", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not create recovery copies", wx.OK | wx.ICON_ERROR, self)
 
     def _asset_store(self) -> SvgAssetStore:
         if self.scope_choice.GetStringSelection() == "This project" and self.project_asset_store is not None:
@@ -1682,7 +1824,8 @@ class SettingsDialog(AsyncDialog):
             return
         self._upload_items = self._asset_store().list(self._asset_namespace())
         self.upload_list.Set(
-            tuple("{} — {} · {}".format(item.name, item.variant, item.scope) for item in self._upload_items)
+            tuple(item.name for item in self._upload_items),
+            tuple("" if item.variant == "default" else item.variant.title() for item in self._upload_items),
         )
         if hasattr(self, "add_variant_button"):
             self.add_variant_button.Enable(self._asset_namespace() == "symbols")
@@ -1706,21 +1849,26 @@ class SettingsDialog(AsyncDialog):
         asset = self._upload_items[index] if 0 <= index < len(self._upload_items) else None
         if asset is None:
             self.asset_preview.set_message("Select an asset to preview it")
-            self.asset_preview_status.SetLabel("Select an icon or graphic from the list.")
+            self._set_asset_status("Select an icon or graphic from the list.")
             return
         try:
             polygons, size = render_svg(
                 asset.path, 20.0, allow_strokes=self._asset_namespace() == "graphics"
             )
             self.asset_preview.set_polygons(polygons)
-            self.asset_preview_status.SetLabel(
+            self._set_asset_status(
                 "{} · {} · {}\nAspect ratio preserved in this preview.".format(
                     asset.name, asset.variant, asset.scope
                 )
             )
         except (OSError, ValueError) as error:
             self.asset_preview.set_message("Preview unavailable")
-            self.asset_preview_status.SetLabel("Could not preview this asset: {}".format(error))
+            self._set_asset_status("Could not preview this asset: {}".format(error))
+
+    def _set_asset_status(self, message):
+        set_wrapped_label(self.asset_preview_status, message, 200)
+        self.asset_preview_status.GetParent().Layout()
+        self.upload_page.Layout()
 
     def _update_upload_actions(self):
         if not hasattr(self, "edit_png_button"):
@@ -1760,18 +1908,18 @@ class SettingsDialog(AsyncDialog):
                 self._asset_store().upload(source, "symbols", name, category=category, variant=variant)
                 self._refresh_uploads()
             except (OSError, ValueError) as error:
-                wx.MessageBox(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
+                message_box(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
             finally:
                 details.Destroy()
             return
-        name_prompt = wx.TextEntryDialog(self, "Display name", "Upload SVG", source.stem.replace("_", " ").title())
+        name_prompt = TextPrompt(self, "Display name", "Upload SVG", source.stem.replace("_", " ").title())
         try:
             if name_prompt.ShowModal() != wx.ID_OK:
                 return
             self._asset_store().upload(source, self._asset_namespace(), name_prompt.GetValue())
             self._refresh_uploads()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not upload SVG", wx.OK | wx.ICON_ERROR, self)
         finally:
             name_prompt.Destroy()
 
@@ -1789,14 +1937,14 @@ class SettingsDialog(AsyncDialog):
             if converter.ShowModal() != wx.ID_OK or converter.result is None: return
             result = converter.result
         finally: converter.Destroy()
-        name_prompt = wx.TextEntryDialog(self, "Display name", "Save converted graphic", source.stem.replace("_", " ").title())
+        name_prompt = TextPrompt(self, "Display name", "Save converted graphic", source.stem.replace("_", " ").title())
         try:
             if name_prompt.ShowModal() != wx.ID_OK: return
             from dataclasses import asdict
             self._asset_store().upload_traced_png(source, result.svg, name_prompt.GetValue(), asdict(result.settings))
             self._refresh_uploads(); self.restart_editor = True
         except (OSError, RuntimeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not convert PNG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not convert PNG", wx.OK | wx.ICON_ERROR, self)
         finally: name_prompt.Destroy()
 
     def _edit_png_trace(self, event):
@@ -1806,13 +1954,13 @@ class SettingsDialog(AsyncDialog):
         asset = self._upload_items[index]
         details = self._asset_store().traced_png_details(asset)
         if details is None:
-            wx.MessageBox("The selected graphic was not created from a retained PNG.", "PNG trace", wx.OK | wx.ICON_INFORMATION, self)
+            message_box("The selected graphic was not created from a retained PNG.", "PNG trace", wx.OK | wx.ICON_INFORMATION, self)
             return
         source, raw_settings = details
         try:
             settings = RasterTraceSettings(**dict(raw_settings))
         except (TypeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not reopen PNG trace", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not reopen PNG trace", wx.OK | wx.ICON_ERROR, self)
             return
         converter = PngTraceDialog(self, source, settings)
         try:
@@ -1828,14 +1976,14 @@ class SettingsDialog(AsyncDialog):
             self.restart_editor = True
             self._update_upload_actions()
         except (OSError, RuntimeError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not update PNG trace", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not update PNG trace", wx.OK | wx.ICON_ERROR, self)
         finally:
             converter.Destroy()
 
     def _upload_variant(self, event):
         selection = self.upload_list.GetSelection()
         if self._asset_namespace() != "symbols" or selection < 0 or selection >= len(self._upload_items):
-            wx.MessageBox(
+            message_box(
                 "Select an existing symbol family before adding a variant.",
                 "Add symbol variant",
                 wx.OK | wx.ICON_INFORMATION,
@@ -1878,7 +2026,7 @@ class SettingsDialog(AsyncDialog):
             )
             self._refresh_uploads()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not add symbol variant", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not add symbol variant", wx.OK | wx.ICON_ERROR, self)
         finally:
             details.Destroy()
 
@@ -1887,7 +2035,7 @@ class SettingsDialog(AsyncDialog):
         if selection < 0 or selection >= len(self._upload_items):
             return
         item = self._upload_items[selection]
-        answer = wx.MessageBox(
+        answer = message_box(
             "Delete “{}” ({})? Existing placed artwork will remain, but it cannot be regenerated after this asset is removed.".format(item.name, item.variant),
             "Delete uploaded SVG",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
@@ -1899,7 +2047,7 @@ class SettingsDialog(AsyncDialog):
             self._asset_store().delete(self._asset_namespace(), item.asset_id, item.variant)
             self._refresh_uploads()
         except OSError as error:
-            wx.MessageBox(str(error), "Could not delete SVG", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not delete SVG", wx.OK | wx.ICON_ERROR, self)
 
     def _preferences_from_controls(self):
         appearance = {
@@ -1907,10 +2055,9 @@ class SettingsDialog(AsyncDialog):
             "Light": "light",
             "Dark": "dark",
         }[self.appearance_choice.GetStringSelection()]
-        unit = MeasurementUnit.MILS if self.unit_choice.GetStringSelection() == "Mils (mil)" else MeasurementUnit.MILLIMETRES
         return AppPreferences(
             appearance=appearance,
-            measurement_unit=unit,
+            measurement_unit=self._measurement_unit(),
             hidden_symbol_ids=tuple(self._hidden_symbol_ids),
             hidden_label_ids=tuple(self._hidden_label_ids),
             favourite_font_names=tuple(self._favourite_font_names),
@@ -1923,7 +2070,7 @@ class SettingsDialog(AsyncDialog):
             self.preferences_store.save(preferences)
             self.preferences_changed(preferences)
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save settings", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save settings", wx.OK | wx.ICON_ERROR, self)
             return False
         self._saved_preferences = preferences
         return True
@@ -1936,6 +2083,6 @@ class SettingsDialog(AsyncDialog):
             if save_project_data is not None:
                 save_project_data()
         except (OSError, ValueError) as error:
-            wx.MessageBox(str(error), "Could not save Project Data settings", wx.OK | wx.ICON_ERROR, self)
+            message_box(str(error), "Could not save Project Data settings", wx.OK | wx.ICON_ERROR, self)
             return
         self.EndModal(wx.ID_OK)

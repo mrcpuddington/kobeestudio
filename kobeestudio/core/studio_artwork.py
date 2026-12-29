@@ -28,9 +28,9 @@ from .machine_codes import render_machine_code
 from .pin_header import HeaderLayout, PinHeaderSpec, layout_pin_header
 from .shape_geometry import (
     Polygon,
+    fit_shape,
     inset_polygon,
     polygon_bounds,
-    render_shape,
     shape_contour,
 )
 from .transforms import SUPPORTED_OUTPUT_LAYERS, is_bottom
@@ -125,11 +125,29 @@ class TextVectorizer:
         for name in ("top", "right", "bottom", "left"):
             setattr(buzzard.padding, name, 0.001)
 
+        missing = buzzard.missing_characters(text, buzzard.inlineFormat)
+        if missing:
+            raise ValueError(
+                "This typeface has no {} for {}. Remove {} or choose another typeface.".format(
+                    "character" if len(missing) == 1 else "characters",
+                    ", ".join(
+                        "\u201c{}\u201d".format(char) if char.isprintable() else "U+{:04X}".format(ord(char))
+                        for char in missing[:6]
+                    ) + (" and others" if len(missing) > 6 else ""),
+                    "it" if len(missing) == 1 else "them",
+                )
+            )
         natural_height = buzzard.text_height()
         if natural_height <= 0:
             raise ValueError("Selected font has no measurable capital height")
         buzzard.scaleFactor = (typography.height_mm / natural_height) * (96.0 / 25.4)
-        raw_polygons = buzzard.generate(text)
+        # Studio draws its own containers, so brackets the user types are text.
+        previous_endcaps = getattr(buzzard, "parseEndcaps", True)
+        buzzard.parseEndcaps = False
+        try:
+            raw_polygons = buzzard.generate(text)
+        finally:
+            buzzard.parseEndcaps = previous_endcaps
         # ``Buzzard.generate`` returns points that Svg2Points has already
         # converted from 96-DPI SVG units to millimetres.  ``scaleFactor`` is
         # therefore the only remaining multiplier.  Applying 25.4 / 96 here
@@ -505,22 +523,6 @@ def _legacy_knockout_regions(outer: Polygon, holes: Iterable[Polygon]) -> Tuple[
         return _knockout_tiles(outer, contours)
 
 
-def _content_offset(outer_size: Size, content_size: Size, style: DocumentStyle) -> Point:
-    padding = style.shape.padding
-    left = -outer_size.width / 2.0 + padding.left
-    right = outer_size.width / 2.0 - padding.right
-    top = -outer_size.height / 2.0 + padding.top
-    bottom = outer_size.height / 2.0 - padding.bottom
-    alignment = style.typography.alignment
-    if alignment == "left":
-        x = left + content_size.width / 2.0
-    elif alignment == "right":
-        x = right - content_size.width / 2.0
-    else:
-        x = (left + right) / 2.0
-    return Point(x, (top + bottom) / 2.0)
-
-
 def _shape_layers(
     outer: Polygon,
     text_polygons: Sequence[Polygon],
@@ -807,8 +809,9 @@ def render_label_artwork(
         size=Size(max(0.0, minimum_width_mm), max(0.0, minimum_height_mm)),
         content_ids=tuple(item.object_id for item in objects),
     )
-    geometry = render_shape(shape_object, style.shape, content_size)
-    offset = _content_offset(geometry.outer_size, content_size, style)
+    geometry, offset = fit_shape(
+        shape_object, style.shape, content_size, style.typography.alignment, content_polygons
+    )
     content_polygons = tuple(_translate_polygon(polygon, offset) for polygon in content_polygons)
     filled, strokes = _shape_layers(geometry.regions[0].outer, content_polygons, style)
     placed_objects_list = []
@@ -1188,8 +1191,20 @@ def render_component_callout_artwork(
         shape=spec.shape,
         size=Size(spec.minimum_width_mm, spec.minimum_height_mm),
     )
-    outer_geometry = render_shape(outer_object, spec.style.shape, content_size)
-    content_offset = _content_offset(outer_geometry.outer_size, content_size, spec.style)
+    base_cutout = _component_cutout_contour(spec)
+    # The shape has to stay clear of the component as well as the text.
+    outer_geometry, content_offset = fit_shape(
+        outer_object,
+        spec.style.shape,
+        content_size,
+        spec.style.typography.alignment,
+        tuple(
+            _translate_polygon(polygon, centre)
+            for artwork, centre in zip(text_artworks, text_centres)
+            for polygon in artwork.filled_polygons
+        )
+        + tuple(_translate_polygon(base_cutout, centre) for centre in component_centres),
+    )
     component_centres = [
         Point(item.x + content_offset.x, item.y + content_offset.y)
         for item in component_centres
@@ -1219,7 +1234,6 @@ def render_component_callout_artwork(
     cutouts = []
     placed_objects = []
     guide_objects = []
-    base_cutout = _component_cutout_contour(spec)
     for index, (artwork, text_centre, component_centre) in enumerate(
         zip(text_artworks, text_centres, component_centres)
     ):

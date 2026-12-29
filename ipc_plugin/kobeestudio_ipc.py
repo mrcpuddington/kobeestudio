@@ -7,7 +7,11 @@ environment and provides KICAD_API_SOCKET and KICAD_API_TOKEN.
 from __future__ import annotations
 
 import os
+import shutil
+import site
+import subprocess
 import sys
+import sysconfig
 import traceback
 from pathlib import Path
 
@@ -17,15 +21,123 @@ SOURCE_ROOT = PLUGIN_ROOT.parent
 if (SOURCE_ROOT / "kobeestudio").is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-import wx
 
+def _base_site_packages() -> list[str]:
+    """Return candidate base-interpreter site/dist-packages paths outside a venv."""
+    candidates: list[str] = []
+    prefixes = [prefix for prefix in dict.fromkeys((sys.base_prefix, sys.base_exec_prefix)) if prefix]
+    if hasattr(site, "getsitepackages"):
+        try:
+            candidates.extend(site.getsitepackages(prefixes))
+        except Exception:
+            pass
+    for prefix in prefixes:
+        for scheme_key in ("platlib", "purelib"):
+            try:
+                path = sysconfig.get_path(scheme_key, vars={"base": prefix, "platbase": prefix})
+            except Exception:
+                path = None
+            if path:
+                candidates.append(path)
+    if sys.platform.startswith("linux"):
+        major_minor = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        candidates.extend(
+            [
+                "/usr/lib/python3/dist-packages",
+                "/usr/local/lib/python3/dist-packages",
+                f"/usr/lib/{major_minor}/site-packages",
+                f"/usr/lib64/{major_minor}/site-packages",
+            ]
+        )
+    seen = set(sys.path)
+    result: list[str] = []
+    for candidate in candidates:
+        if candidate and candidate not in seen and os.path.isdir(candidate):
+            seen.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def _report_missing_wx(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+    if sys.platform == "darwin":
+        # The message travels as an argument, never as script source.
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", "on run argv",
+             "-e", 'display alert "Kobee Studio" message (item 1 of argv) as critical',
+             "-e", "end run", message],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "Kobee Studio", 0x10)
+        return
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror("Kobee Studio IPC", message)
+        root.destroy()
+        return
+    except Exception:
+        pass
+    for cmd in (
+        ["zenity", "--error", "--title=Kobee Studio IPC", "--text=" + message],
+        ["kdialog", "--error", message, "--title", "Kobee Studio IPC"],
+    ):
+        exe = shutil.which(cmd[0])
+        if exe:
+            try:
+                subprocess.run([exe, *cmd[1:]], check=False)
+                return
+            except Exception:
+                pass
+
+
+def _ensure_wx():
+    """Import wx, falling back to base-interpreter packages when KiCad's venv omits them."""
+    try:
+        import wx as wx_mod
+        return wx_mod
+    except ModuleNotFoundError as original_error:
+        if sys.prefix != sys.base_prefix:
+            # Append (never prepend) so venv-installed packages like kicad-python keep priority.
+            for path in _base_site_packages():
+                sys.path.append(path)
+            try:
+                import wx as wx_mod
+                return wx_mod
+            except ModuleNotFoundError:
+                pass
+        hint = (
+            "Kobee Studio requires wxPython (on Debian/Ubuntu: install python3-wxgtk4.0 "
+            "and recreate the plugin Python environment if needed)."
+            if sys.platform.startswith("linux")
+            else "Kobee Studio requires wxPython. In KiCad Preferences, open Plugins, "
+            "check the Python interpreter, then recreate the Kobee Studio environment."
+        )
+        _report_missing_wx(f"Kobee Studio could not load wxPython: {original_error}\n\n{hint}")
+        raise
+
+
+wx = _ensure_wx()
+
+from kobeestudio.core.data_paths import copy_older_linux_data, user_config_root
 from kobeestudio.core.legacy_adapter import build_footprint_payload
 from kobeestudio.core.text_geometry import TextGeometry
-from kobeestudio.integration.ipc_artwork import IpcArtworkPlacement
+from kobeestudio.integration.ipc_artwork import ArtworkMissingError, IpcArtworkPlacement
 from kobeestudio.integration.ipc_session import IpcSession, unique_client_name
 from kobeestudio.integration.platform_branding import (
     activate_application,
+    raise_window,
     configure_application_branding,
+    configure_display_scaling,
     configure_process_identity,
     configure_window_branding,
 )
@@ -33,6 +145,7 @@ if os.environ.get("KOBEE_USE_LEGACY_EDITOR"):
     from kobeestudio.ui.main_dialog import MainDialog
 else:
     from kobeestudio.ui.editor_v2 import MainDialog
+from kobeestudio.ui.dialogs import message_box
 from kobeestudio.ui.single_instance import StudioWindowSingleton
 
 BRAND_ICON = next(
@@ -43,8 +156,8 @@ BRAND_ICON = next(
             SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-platform-icon.png",
             PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-studio-app-icon.png",
             SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-app-icon.png",
-            PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-bee.png",
-            SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-bee.png",
+            PLUGIN_ROOT / "kobeestudio" / "resources" / "kobee-studio-icon.png",
+            SOURCE_ROOT / "kobeestudio" / "resources" / "kobee-studio-icon.png",
         )
         if path.is_file()
     ),
@@ -57,27 +170,95 @@ def _trace(message: str) -> None:
         print("Kobee startup: {}".format(message), file=sys.stderr, flush=True)
 
 
+ERROR_LOG_LIMIT = 512 * 1024
+
+
+def _write_errors_to_file(config_dir: Path) -> None:
+    """Send this process's output to a log file instead of KiCad's pipe.
+
+    KiCad reads the pipe only after Kobee Studio closes. Once a few error
+    reports fill it, the next write waits forever and the editor freezes.
+    """
+    if os.environ.get("KOBEE_STARTUP_TRACE"):
+        return
+    path = config_dir / "kobeestudio-errors.log"
+    try:
+        if path.is_file() and path.stat().st_size > ERROR_LOG_LIMIT:
+            path.replace(path.with_suffix(".old.log"))
+    except OSError:
+        pass  # Another Kobee Studio still has it open; add to it instead.
+    try:
+        log = open(path, "a", encoding="utf-8", errors="backslashreplace", buffering=1)
+    except OSError:
+        log = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = sys.stderr = log
+    for descriptor in (1, 2):  # libraries write here without using Python
+        try:
+            os.dup2(log.fileno(), descriptor)
+        except OSError:
+            pass
+
+
+def _leave_plugin_folder() -> None:
+    """Make Linux file windows open in the home folder.
+
+    KiCad starts plugins inside their installed folder and GTK file windows
+    open in the current one. KiCad deletes that folder on every update, along
+    with any backup saved there.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            os.chdir(Path.home())
+        except OSError:
+            pass
+
+
 def main(startup_action=None) -> int:
     """Open the existing editor and place its artwork through KiCad IPC."""
+    _leave_plugin_folder()
     configure_process_identity()
+    configure_display_scaling()
     app = wx.App(False)
+    # KiCad does not read this process's error output while it runs. Enough wx
+    # debug messages would fill the pipe and freeze the editor.
+    wx.Log.SetLogLevel(wx.LOG_Info)
     _trace("wx app created")
     configure_application_branding(app, BRAND_ICON)
     session = None
     singleton = None
     try:
-        config_dir = Path(wx.StandardPaths.Get().GetUserConfigDir()) / "kobee-studio"
+        config_dir = user_config_root(wx_config_dir=wx.StandardPaths.Get().GetUserConfigDir())
         config_dir.mkdir(parents=True, exist_ok=True)
+        _write_errors_to_file(config_dir)
         singleton = StudioWindowSingleton(config_dir)
         if not singleton.acquire_or_activate():
             _trace("existing Studio window focused")
             return 0
+        try:
+            copy_older_linux_data(config_dir)
+        except OSError as error:
+            print("Could not copy the older saved items: {}".format(error), file=sys.stderr)
         session = IpcSession.connect(client_name=unique_client_name())
         _trace("IPC connected")
         placement = IpcArtworkPlacement(session)
         pending_move = None
 
-        def place(dialog, _buzzard):
+        def place(dialog, buzzard):
+            try:
+                place_artwork(dialog, buzzard)
+            except ArtworkMissingError:
+                if message_box(
+                    "The original artwork is no longer on the board.\n\nPlace this design as new artwork?",
+                    "Kobee Studio IPC",
+                    wx.YES_NO | wx.ICON_QUESTION,
+                    dialog,
+                ) != wx.YES:
+                    dialog.place_button.Enable()
+                    return
+                dialog.updateFootprint = None
+                place_artwork(dialog, buzzard)
+
+        def place_artwork(dialog, _buzzard):
             nonlocal pending_move
             settings = dialog.CurrentSettings()
             is_new = dialog.updateFootprint is None
@@ -166,8 +347,10 @@ def main(startup_action=None) -> int:
                 app.SetTopWindow(dialog)
                 dialog.Show(True)
                 dialog.Raise()
+                raised = raise_window(dialog.GetHandle())
                 dialog.SetFocus()
-                dialog.RequestUserAttention(wx.USER_ATTENTION_INFO)
+                if not raised:
+                    dialog.RequestUserAttention(wx.USER_ATTENTION_INFO)
                 # Cocoa occasionally ignores Raise while the KiCad click is
                 # still the active event. A brief top-most pulse makes the
                 # newly shown dialog reliably surface without leaving it as a
@@ -211,7 +394,7 @@ def main(startup_action=None) -> int:
                 placement.start_interactive_move(pending_move)
             except Exception as error:
                 traceback.print_exc()
-                wx.MessageBox(
+                message_box(
                     "The artwork was created, but KiCad could not attach it to the cursor:\n\n{}".format(error),
                     "Kobee Studio IPC",
                     wx.OK | wx.ICON_WARNING,
@@ -219,7 +402,7 @@ def main(startup_action=None) -> int:
     except Exception as error:
         traceback.print_exc()
         print("Kobee Studio IPC startup failed: {}".format(error), file=sys.stderr)
-        wx.MessageBox(str(error), "Kobee Studio IPC", wx.OK | wx.ICON_ERROR)
+        message_box(str(error), "Kobee Studio IPC", wx.OK | wx.ICON_ERROR)
         return 1
     finally:
         if session is not None:

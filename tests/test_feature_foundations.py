@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kobeestudio.core.app_preferences import AppPreferences, AppPreferencesStore
-from kobeestudio.core.data_paths import project_data_root, user_data_root
+from kobeestudio.core.data_paths import project_data_root, user_config_root, user_data_root
 from kobeestudio.core.data_health import backup_data_issues, scan_user_data
 from kobeestudio.core.library_archive import export_library, import_library, reset_library, restore_library
 from kobeestudio.core.measurement_units import (
@@ -35,6 +35,18 @@ class DataPathTests(unittest.TestCase):
         self.assertEqual(
             Path("/projects/board/.kobeestudio"),
             project_data_root("/projects/board/design.kicad_pcb"),
+        )
+        self.assertEqual(
+            Path("/home/test/.config/kobee-studio"),
+            user_config_root("linux", {}, Path("/home/test"), wx_config_dir="/home/test"),
+        )
+        self.assertEqual(
+            Path("/xdg/cfg/kobee-studio"),
+            user_config_root("linux", {"XDG_CONFIG_HOME": "/xdg/cfg"}, Path("/home/test")),
+        )
+        self.assertEqual(
+            Path("/Users/test/Library/Preferences/kobee-studio"),
+            user_config_root("darwin", {}, Path("/Users/test"), wx_config_dir="/Users/test/Library/Preferences"),
         )
 
 
@@ -144,7 +156,7 @@ class SettingsProfileStoreTests(unittest.TestCase):
             store = SettingsProfileStore(Path(directory))
             profile = store.save("labels", "Default", {"padding": 0.3})
             path = Path(directory) / "profiles" / "v1" / "labels" / "items" / (profile.profile_id + ".json")
-            self.assertEqual(1, json.loads(path.read_text())["schema_version"])
+            self.assertEqual(1, json.loads(path.read_text(encoding="utf-8"))["schema_version"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 store.save("labels", "default", {})
             store.save("pin_headers", "Default", {})
@@ -155,7 +167,7 @@ class SettingsProfileStoreTests(unittest.TestCase):
             valid = store.save("labels", "Valid", {"HeightCtrl": 1.2})
             item_root = Path(directory) / "profiles" / "v1" / "labels" / "items"
             (item_root / "broken.json").write_text("not json", encoding="utf-8")
-            payload = json.loads((item_root / (valid.profile_id + ".json")).read_text())
+            payload = json.loads((item_root / (valid.profile_id + ".json")).read_text(encoding="utf-8"))
             payload["module"] = "pin_headers"
             (item_root / "00000000-0000-0000-0000-000000000000.json").write_text(
                 json.dumps(payload), encoding="utf-8"

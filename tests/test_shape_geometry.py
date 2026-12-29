@@ -17,6 +17,7 @@ from kobeestudio.core.composition import (
 from kobeestudio.core.shape_geometry import (
     clamp_corner_radius,
     content_box,
+    inset_polygon,
     polygon_bounds,
     render_document_shapes,
     render_shape,
@@ -96,6 +97,28 @@ class ShapeGeometryTests(unittest.TestCase):
             Size(10.0, 3.0), size_from_polygons(geometry.regions[0].holes)
         )
 
+    def test_inset_larger_than_a_corner_radius_leaves_a_clean_corner(self):
+        for shape in ("rounded_rectangle", "chamfer", "custom_ends", "pill"):
+            for inset in (0.1, 0.3, 0.6, 1.0):
+                with self.subTest(shape=shape, inset=inset):
+                    contour = shape_contour(
+                        shape,
+                        Size(10.0, 6.0),
+                        ShapeStyle(corner_radius_mm=0.2, feature_size_mm=0.3),
+                    )
+                    size = size_from_polygons((inset_polygon(contour, inset),))
+                    # Pill ends are drawn with straight segments, so allow
+                    # for their flat being slightly inside the true curve.
+                    self.assertAlmostEqual(10.0 - 2 * inset, size.width, delta=0.01)
+                    self.assertAlmostEqual(6.0 - 2 * inset, size.height, delta=0.01)
+
+    def test_inset_that_uses_up_the_whole_shape_is_empty(self):
+        for shape in ("rectangle", "rounded_rectangle", "pill", "hexagon", "flag", "tab"):
+            with self.subTest(shape=shape):
+                self.assertEqual(
+                    (), inset_polygon(shape_contour(shape, Size(8.0, 2.0), ShapeStyle()), 1.5)
+                )
+
     def test_large_border_deterministically_becomes_solid(self):
         style = ShapeStyle(padding=Padding(), filled=False, border_thickness_mm=10.0)
         geometry = render_shape(ShapeObject("shape", size=Size(2.0, 1.0)), style)
@@ -168,6 +191,33 @@ class ShapeGeometryTests(unittest.TestCase):
                     self.assertTrue(
                         all(math.isfinite(point.x) and math.isfinite(point.y) for point in contour)
                     )
+
+    def test_custom_ends_draw_one_clean_outline(self):
+        caps = ("square", "rounded", "chamfered", "point", "notch", "skew_forward", "skew_back")
+
+        def side(a, b, c):
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+        for start, end in ((start, end) for start in caps for end in caps):
+            for size in (Size(10.0, 3.0), Size(3.0, 8.0)):
+                with self.subTest(start=start, end=end, size=size):
+                    contour = shape_contour(
+                        "custom_ends", size,
+                        ShapeStyle(start_cap=start, end_cap=end, feature_size_mm=2.0),
+                    )
+                    self.assertEqual(size, size_from_polygons((contour,)))
+                    edges = [(point, contour[(i + 1) % len(contour)]) for i, point in enumerate(contour)]
+                    for i, (a, b) in enumerate(edges):
+                        # A line that doubles back leaves a stray stroke.
+                        after = edges[(i + 1) % len(edges)][1]
+                        dot = (b.x - a.x) * (after.x - b.x) + (b.y - a.y) * (after.y - b.y)
+                        self.assertFalse(abs(side(a, b, after)) < 1e-9 and dot < 0)
+                        for c, d in edges[i + 2:]:
+                            crosses = (
+                                side(a, b, c) * side(a, b, d) < -1e-9
+                                and side(c, d, a) * side(c, d, b) < -1e-9
+                            )
+                            self.assertFalse(crosses)
 
     def test_matching_skew_ends_have_parallel_slopes(self):
         for skew in ("skew_forward", "skew_back"):

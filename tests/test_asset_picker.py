@@ -40,7 +40,8 @@ class AssetPickerTests(unittest.TestCase):
     def test_picker_uses_theme_foreground_for_symbol_thumbnails(self):
         source = Path(__file__).resolve().parents[1] / "kobeestudio" / "ui" / "asset_picker.py"
         contents = source.read_text(encoding="utf-8")
-        self.assertIn('palette["text"], self._symbol_catalog', contents)
+        self.assertIn('text = palette["on_selected"] if selected else palette["text"]', contents)
+        self.assertIn("(12, 15, 34, 34), text, self._symbol_catalog", contents)
 
     def test_picker_uses_explicit_card_coordinates_for_all_cards(self):
         source = Path(__file__).resolve().parents[1] / "kobeestudio" / "ui" / "asset_picker.py"

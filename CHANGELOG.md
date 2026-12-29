@@ -1,7 +1,112 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 - 2026-12-30
 
+1.6.0 is the current stable release for KiCad 10. The release ZIP is available
+through GitHub. KiCad's own catalogue follows its separate review process.
+See the [release notes](docs/releases/1.6.0-notes.md) and
+[GitHub release](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.6.0).
+
+- New look for the whole app in light and dark, matching the new Kobee design.
+  Each tool shows its main settings first, with the rest in sections that
+  summarise their current values. The preview sits on a neutral board.
+- The preview has the same near-black background in the light and dark themes.
+- New blue Kobee icon in the KiCad toolbar, the Plugin and Content Manager, the
+  macOS Dock, the Windows taskbar and the app itself, replacing the bee.
+- Settings, Project Data, Board cleanup and every pop-up window use the same
+  design and fit small windows. Project Data actions are now in the footer.
+- Messages, questions and name prompts use the same design. Escape answers them
+  with the choice that changes nothing.
+- Tab and Shift+Tab move through every control, not only text boxes.
+- Escape now closes Settings without saving.
+- On Windows, menus and scrollbars follow Kobee Studio's own light or dark
+  setting. Lists open directly below their field.
+- Fixed placing artwork being refused, and Kobee Studio then freezing, when
+  Windows reused the process number of an earlier window. Error details now go to
+  `kobeestudio-errors.log` in the Kobee Studio data folder.
+- Text longer than 600 characters pauses the live preview instead of stopping the
+  window after every change. It can still be placed.
+- Editing a component callout or array keeps its opening over the component. It
+  used to move when the text or size changed.
+- Component presets use the chosen measurement unit.
+- A number that cannot be read, or is out of range, changes back to the one in use
+  when you leave its field.
+- Removing silkscreen now says that it also hides KiCad's reference and value text.
+- On macOS, scrollbars, hint text and fields follow Kobee Studio's own light or
+  dark setting instead of the system's.
+- On Linux, label text shows as soon as the window opens, a reopened variable label
+  is no longer faint, and the window comes back in front of KiCad after a Settings
+  change. File windows open in the home folder instead of the plugin's own folder,
+  which KiCad deletes on every update.
+- On Linux, profiles, symbols, fonts, presets and settings saved by 1.5.20 or
+  earlier in `~/kobee-studio` are copied to `~/.config/kobee-studio` the first time
+  this version opens.
+- The Designators guidance is readable, and Settings and Convert PNG fit all their
+  content at the smallest size.
+- The README and the Plugin and Content Manager name the packages Ubuntu and Debian
+  need first.
+- The About page in Settings links to the Kobee Studio website, the manual, the issue
+  list and the source code.
+- Updating artwork keeps its current board position, rotation and lock state if
+  it was changed while Kobee Studio was open. If the original was deleted, Kobee
+  Studio now says so and offers to place the design as new artwork.
+- Opening Variables no longer logs a KiCad warning or shows the previous tool's
+  artwork. Invalid templates are explained beside the preview.
+  [#42](https://github.com/mrcpuddington/kobeestudio/issues/42)
+- Overlapping strokes in variable and script fonts are merged, which removes the
+  gaps seen in some Google Fonts.
+  [#41](https://github.com/mrcpuddington/kobeestudio/issues/41)
+- Outlines keep clear of the text at every thickness. Left- and right-aligned
+  labels and all connector labels now grow outward instead of letting the border
+  cover the text, and thick borders no longer distort small rounded corners.
+  Outlined connector labels become larger by the border width when next updated.
+- Tab and Flag shapes no longer cut into the text. They now leave room for their
+  own step or notch, so these labels become larger when next updated.
+- Other shapes no longer cut into the text of tall or multi-line labels. A label
+  grows only when its text would be cut; all others keep their size.
+- Component callout and array shapes no longer cross the component's clear area.
+  They too grow only when needed.
+- Outlined Skew left and Skew right labels no longer draw a stray line past the
+  left corner. Rounded and Chamfered ends draw correctly on narrow or short labels.
+- Connector Overlay works straight away at small pin spacings. Choosing 1.5 mm or
+  less used to stop with an error until the text and pin openings were reduced by
+  hand. They now fit the spacing, and return to the chosen size when there is room.
+- Opening Connector Overlay from a selected connector sizes the opening to clear
+  large terminal pads and the corners of square pin 1 pads, which 2 mm did not
+  cover, and fits tall letters in net names.
+- The preview draws outlines at their real width instead of one thin line.
+- On Windows, clicking the toolbar button again brings an open Kobee Studio window
+  in front of KiCad, and pasted text keeps its line breaks visible.
+- A Google font with one style is ticked for you when installing, and a message
+  says so when nothing was ticked. The reset warning lists every kind of data it
+  removes, and the connector height hint follows the chosen unit.
+- Added 3.00, 3.96, 4.20, 7.50 and 7.62 mm to the connector pitch list.
+  [#40](https://github.com/mrcpuddington/kobeestudio/issues/40)
+- Characters missing from a typeface are named instead of silently left out.
+- Text formatting no longer removes brackets or slashes around a label such as
+  `(NC)`, works in Variables, and draws rounded overlines at every weight.
+- Variables now warns when a project value is missing or empty.
+- Reopening a wide-pitch connector keeps its text height instead of shrinking it
+  to the 2.54 mm limit.
+- Guidance text wraps to its panel, numbers sit centred in their fields, and
+  controls that had no effect in a tool are hidden.
+- Buttons act only on a complete click. Closing a message could previously make
+  the next click trigger the button used before it, including Board cleanup.
+- Ctrl+Enter now places artwork on macOS, and the shortcut no longer syncs
+  Project Data.
+- The PNG conversion window shows its sliders and preview key in full, and the
+  rotate handle stays visible for graphics with blank margins.
+- Restoring an empty backup file no longer erases your data. Damaged and
+  password-protected backups now show a message instead of failing silently, and
+  every backup Kobee creates can be restored.
+- The pin 1 marker no longer runs into the pin 1 label. Enclosure sizes are
+  unchanged.
+- Install wxPython on macOS when KiCad uses a Python without it, and show a
+  message if it is still unavailable.
+  [#38](https://github.com/mrcpuddington/kobeestudio/issues/38)
+- Fixed launching on Linux when the plugin environment cannot see the system
+  wxPython, and store window state under the XDG config directory. Thanks to
+  @omrfrkmll. [PR #39](https://github.com/mrcpuddington/kobeestudio/pull/39)
 - Fixed Project Data and its Settings page creating grouped controls with the
   wrong parent, which triggered wxWidgets warnings on Windows.
 - Fixed a false FontTools error for valid OpenType version 1 name tables with
@@ -11,11 +116,23 @@
   geometry changes. Thanks to Lucas Pfennig (@mrred2k) for diagnosing the failure,
   contributing the fix and testing Undo on Windows.
   [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
+- Windows: opening Settings a second time no longer freezes Kobee Studio.
+- Windows: Kobee Studio opens again after it was closed by force or crashed.
+- Windows: text is drawn sharply when display scaling is above 100%.
+- The Settings window fits the screen, so its buttons stay visible at 150%
+  display scaling.
+- New artwork drops with one click instead of picking itself up again.
+- Clicking a field in Project Data no longer scrolls the page away from it.
+- Hints and preview messages stay wrapped after the page changes, and the Add
+  component preset window shows its values in full.
+- Buttons no longer stay grey after the window they opened is closed.
+- In the dark theme, search hints and the Load profile label are readable.
+  Escape closes the Load profile window.
+- An SVG with an incomplete path now shows a message, and an empty backup is
+  explained in plain words.
 
 ## 1.5.20 - 2026-11-07
 
-1.5.20 is the current stable release for KiCad 10. The release ZIP is available
-through GitHub. KiCad's official catalog follows its separate review process.
 See the [release notes](docs/releases/1.5.20-notes.md) and
 [GitHub release](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.5.20).
 

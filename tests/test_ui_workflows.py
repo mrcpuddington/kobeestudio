@@ -51,6 +51,195 @@ class EditorWorkflowTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
+    @unittest.skipUnless(importlib.util.find_spec("kipy"), "kicad-python is not installed")
+    def test_selected_connector_with_tall_net_names_opens_without_an_error(self):
+        from kipy.board_types import FootprintInstance, Pad
+        from kipy.geometry import Vector2
+
+        for pitch in (0.5, 1.0, 1.25, 1.27, 1.5, 2.0):
+            connector = FootprintInstance()
+            connector.definition.id.library = "Connector_PinHeader"
+            for number, name in enumerate(("VCC", "Qjg", "SDA"), 1):
+                pad = Pad()
+                pad.number = str(number)
+                pad.position = Vector2.from_xy_mm(50, 60 + number * pitch)
+                net = pad.net
+                net.name = name
+                pad.net = net
+                connector.definition.add_item(pad)
+            session = SimpleNamespace(selected_artwork=lambda: None, selected_items=lambda: [connector])
+            dialog = StudioEditorDialog(
+                None, str(Path(self.data.name) / "config.json"),
+                TextGeometry().buzzard, lambda *_: None, editor_session=session,
+            )
+            try:
+                with self.subTest(pitch=pitch):
+                    dialog._render_preview()
+                    self.assertIsNone(dialog.error)
+            finally:
+                dialog._timer.Stop()
+                dialog.Destroy()
+
+    def test_connector_text_refits_after_typing_or_changing_typeface(self):
+        dialog = StudioEditorDialog(
+            None, str(Path(self.data.name) / "config.json"), TextGeometry().buzzard, lambda *_: None
+        )
+        try:
+            dialog._select_tool("Connector Overlay")
+            page = dialog.active_page
+            chosen = page._measurement_mm("HeightCtrl")
+
+            def send(key, kind):
+                control = page.controls[key]
+                event = wx.CommandEvent(kind, control.GetId())
+                event.SetEventObject(control)
+                control.GetEventHandler().ProcessEvent(event)
+
+            page.controls["HeaderPitchChoice"].SetStringSelection("1.27 mm")
+            send("HeaderPitchChoice", wx.wxEVT_CHOICE)
+            page.controls["MultiLineText"].SetValue("(Qj)\nGND\nSDA_pg\nSCL")
+            dialog._render_preview()
+            self.assertIsNone(dialog.error)
+            fonts = page.controls["FontComboBox"]
+            for index in range(fonts.GetCount()):
+                fonts.SetSelection(index)
+                send("FontComboBox", wx.wxEVT_CHOICE)
+                dialog._render_preview()
+                with self.subTest(typeface=fonts.GetStringSelection()):
+                    self.assertIsNone(dialog.error)
+            page.controls["HeaderPitchChoice"].SetStringSelection("2.54 mm")
+            send("HeaderPitchChoice", wx.wxEVT_CHOICE)
+            self.assertAlmostEqual(chosen, page._measurement_mm("HeightCtrl"), places=3)
+        finally:
+            dialog._timer.Stop()
+            dialog.Destroy()
+
+    def test_every_connector_pitch_gives_artwork_without_manual_changes(self):
+        from kobeestudio.core.composition import TextObject
+        from kobeestudio.core.pin_header import HEADER_PITCH_CHOICES
+
+        dialog = StudioEditorDialog(
+            None, str(Path(self.data.name) / "config.json"), TextGeometry().buzzard, lambda *_: None
+        )
+
+        def choose(key, value, handler):
+            control = page.controls[key]
+            control.SetStringSelection(value)
+            event = wx.CommandEvent(wx.wxEVT_CHOICE, control.GetId())
+            event.SetEventObject(control)
+            handler(event)
+
+        try:
+            for unit in ("mm", "mil"):
+                for item in dialog.page_by_tool.values():
+                    item.set_measurement_unit(unit)
+                dialog.measurement_unit = unit
+                dialog._select_tool("Connector Overlay")
+                page = dialog.active_page
+                page.controls["MultiLineText"].ChangeValue("VCC\nGND\nSDA_pg\nSCL")
+                choose("HeaderPitchChoice", "2.54 mm", page._on_header_pitch_changed)
+                height = page._measurement_mm("HeightCtrl")
+                opening = page._measurement_mm("HeaderPadClearanceCtrl")
+                for choice in HEADER_PITCH_CHOICES + ("Smallest",):
+                    pitch = {"Custom": 10.16, "Smallest": 0.5}.get(choice) or float(choice.split()[0])
+                    if choice in ("Custom", "Smallest"):
+                        page._set_measurement_mm("HeaderCustomPitchCtrl", pitch)
+                        choice = "Custom"
+                    choose("HeaderPitchChoice", choice, page._on_header_pitch_changed)
+                    for mode in ("None", "Continuous plug opening", "Individual pin openings"):
+                        with self.subTest(unit=unit, pitch=pitch, mode=mode):
+                            choose("HeaderOpeningChoice", mode, page._on_header_opening_changed)
+                            dialog._render_preview()
+                            self.assertIsNone(dialog.error)
+                            rows = [
+                                item.position.y for item in dialog.artwork.document.objects
+                                if isinstance(item, TextObject)
+                            ]
+                            for first, second in zip(rows, rows[1:]):
+                                self.assertAlmostEqual(pitch, abs(second - first), places=2)
+                # Going back to a wide pitch restores the chosen sizes.
+                choose("HeaderPitchChoice", "2.54 mm", page._on_header_pitch_changed)
+                self.assertAlmostEqual(height, page._measurement_mm("HeightCtrl"), places=3)
+                self.assertAlmostEqual(opening, page._measurement_mm("HeaderPadClearanceCtrl"), places=3)
+        finally:
+            dialog._timer.Stop()
+            dialog.Destroy()
+
+    def test_selected_connector_artwork_stays_off_square_pads(self):
+        from kipy.board_types import FootprintInstance, Pad
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import PSS_CIRCLE, PSS_RECTANGLE
+
+        def covers(polygon, x, y):
+            inside = False
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                if (a.y > y) != (b.y > y) and x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x:
+                    inside = not inside
+            return inside
+
+        for pitch, side in ((1.27, 1.0), (2.54, 1.7), (5.08, 3.0)):
+            connector = FootprintInstance()
+            connector.definition.id.library = "Connector_PinHeader"
+            for number in (1, 2, 3, 4):
+                pad = Pad()
+                pad.number = str(number)
+                pad.position = Vector2.from_xy_mm(50, 60 + number * pitch)
+                copper = pad.padstack.copper_layers[0]
+                copper.size = Vector2.from_xy_mm(side, side)
+                copper.shape = PSS_RECTANGLE if number == 1 else PSS_CIRCLE
+                connector.definition.add_item(pad)
+            session = SimpleNamespace(selected_artwork=lambda: None, selected_items=lambda: [connector])
+            dialog = StudioEditorDialog(
+                None, str(Path(self.data.name) / "config.json"),
+                TextGeometry().buzzard, lambda *_: None, editor_session=session,
+            )
+            try:
+                dialog._render_preview()
+                self.assertIsNone(dialog.error)
+                # The first guide is the whole opening; one circle per pin follows.
+                centres = [
+                    (sum(point.x for point in guide) / len(guide), sum(point.y for point in guide) / len(guide))
+                    for guide in dialog.artwork.guides[1:]
+                ]
+                self.assertEqual(4, len(centres))
+                half = side / 2
+                for x, y in centres:
+                    for corner in ((-half, -half), (half, -half), (half, half), (-half, half)):
+                        with self.subTest(pitch=pitch, corner=corner):
+                            self.assertFalse(any(
+                                covers(list(polygon), x + corner[0], y + corner[1])
+                                for polygon in dialog.artwork.filled_polygons
+                            ))
+            finally:
+                dialog._timer.Stop()
+                dialog.Destroy()
+
+    def test_preview_outline_follows_the_chosen_width(self):
+        from kobeestudio.core.composition import Point
+        from kobeestudio.core.studio_artwork import StrokePath
+
+        square = (Point(0, 0), Point(10, 0), Point(10, 6), Point(0, 6))
+        preview = self.dialog.preview
+        preview.SetSize(wx.Size(600, 400))
+        pens = []
+        for width in (0.15, 0.6, 2.0):
+            preview.set_artwork((), (StrokePath(square, width),), (), "F.SilkS")
+            pens.append(width * preview._preview_scale)
+            # The whole outline, not just its centre line, fits the canvas.
+            half = pens[-1] / 2
+            for point in preview._cache[1][0]:
+                self.assertLess(abs(point.x) + half, 300)
+                self.assertLess(abs(point.y) + half, 200)
+        self.assertLess(pens[0] * 3, pens[1])
+        self.assertLess(pens[1] * 2.5, pens[2])
+
+    def test_connector_height_hint_uses_the_chosen_unit(self):
+        self.dialog._select_tool("Connector Overlay")
+        page = self.dialog.page_by_tool["Connector Overlay"]
+        self.assertIn("2.54 mm pitch: 2.34 mm", page.header_pitch_limit.GetLabel())
+        page.set_measurement_unit("mil")
+        self.assertIn("100.0 mil pitch: 92.1 mil", page.header_pitch_limit.GetLabel())
+
     def test_selected_connector_prefills_an_editable_new_overlay(self):
         from kipy.board_types import FootprintInstance, Pad
         from kipy.geometry import Vector2
@@ -106,7 +295,7 @@ class EditorWorkflowTests(unittest.TestCase):
                         inspect.signature(control.callback).bind()
             dialog.available_font_list.SetSelection(wx.NOT_FOUND)
             dialog.available_action_button.Enable()
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
+            with patch("kobeestudio.ui.settings_dialog.message_box", return_value=wx.OK) as message:
                 dialog.available_action_button._on_click(None)
                 self.assertIn("Select a font", message.call_args[0][0])
             with patch("kobeestudio.ui.settings_dialog.threading.Thread") as worker:
@@ -225,7 +414,7 @@ class EditorWorkflowTests(unittest.TestCase):
         old_preferences = self.dialog.preferences
         try:
             set_appearance_preference("dark")
-            with patch("wx.MessageBox"):
+            with patch("kobeestudio.ui.editor_v2.message_box"):
                 self.dialog._on_preferences_changed(replace(old_preferences, appearance="light"))
             self.assertTrue(is_dark_mode(wx))
         finally:
@@ -315,7 +504,7 @@ class EditorWorkflowTests(unittest.TestCase):
             for label, button in buttons.items():
                 with self.subTest(button=label):
                     inspect.signature(button.callback).bind()
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
+            with patch("kobeestudio.ui.project_data_ui.message_box", return_value=wx.OK) as message:
                 buttons["How Project Data works"]._on_click(None)
                 self.assertIn("Global fields", message.call_args[0][0])
                 buttons["Preview KiCad changes"]._on_click(None)
@@ -331,8 +520,8 @@ class EditorWorkflowTests(unittest.TestCase):
             })
             page.reload(editor.project_data, editor.project_data_catalog)
             page.history.SetSelection(0)
-            with patch("wx.MessageBox", return_value=wx.OK) as message:
-                details = next(child for child in _descendants(page) if isinstance(child, ThemedActionButton) and child.GetLabel() == "View selected details")
+            with patch("kobeestudio.ui.project_data_ui.message_box", return_value=wx.OK) as message:
+                details = next(child for child in _descendants(page) if isinstance(child, ThemedActionButton) and child.GetLabel() == "View details")
                 details._on_click(None)
                 self.assertIn("Revision: A", message.call_args[0][0])
         finally:

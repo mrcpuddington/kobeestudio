@@ -1,287 +1,221 @@
-<h1 align="center">Kobee Studio</h1>
-
-<div align="center"><img src="kobeestudio/resources/kobee-bee.png" alt="Kobee Studio" width="128"></div>
-
-<h2 align="center">Modern PCB graphics for KiCad</h2>
+<h1 align="center">
+  <img src="docs/images/kobee-studio-logo.png" alt="" width="72" height="72"><br>
+  Kobee Studio
+</h1>
 
 <p align="center">
-  Design beautiful labels, icons, connector overlays and PCB artwork without leaving KiCad.
+  A free, open-source KiCad plugin for labels, symbols, connector names, graphics and codes on circuit boards.
 </p>
 
 <p align="center">
-  <a href="#install-kobee-studio--kicad-10"><strong>↓ Skip to install instructions</strong></a>
+  <a href="https://kobee.com.au/studio"><strong>Website</strong></a> ·
+  <a href="https://kobee.com.au/tutorials/kobee-studio-docs"><strong>Manual</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="https://github.com/mrcpuddington/kobeestudio/releases"><strong>Releases</strong></a> ·
+  <a href="https://github.com/mrcpuddington/kobeestudio/issues"><strong>Report an issue</strong></a>
 </p>
-
-> **Current stable release · 1.5.20 for KiCad 10.** Install the ZIP from [GitHub Releases](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.5.20) using **Plugin and Content Manager → Install from File**.
->
-> KiCad's official catalog lists **1.4.1** while the 1.5.20 update goes through KiCad's review and catalog refresh.
-
-## Quick install — official KiCad repository
-
-1. From KiCad's main Project Manager window, open **Plugin and Content Manager**.
-2. Select **KiCad official repository**, choose **Refresh**, and search for **Kobee Studio**.
-3. Select the offered compatible version, choose **Install**, then **Apply Pending Changes**.
-4. Open a saved board in PCB Editor and launch **Tools → External Plugins → Kobee Studio: Create PCB Artwork**.
-
-If the default repository was removed, use **Manage… → + menu → Add Default Repository**. Use **Install from File** to install 1.5.20 while the catalog update is pending.
-
-The [complete install guide](https://kobee.com.au/tutorials/kobee-studio-install) also covers optional custom stable/testing catalogues, release ZIPs, updates and troubleshooting.
-
-If you want the backstory, I wrote a short post about outgrowing KiBuzzard and
-starting Kobee Studio: [I outgrew KiBuzzard, so I built a KiCad PCB graphics plugin](https://kobee.com.au/news/i-outgrew-kibuzzard-kobee-studio).
 
 <p align="center">
-  <img
-    src="examples/showcase/renders/kobee-studio-showcase.png"
-    alt="Kobee Studio feature showcase board"
-    width="1200">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/kobee-studio-dark.png">
+    <img src="docs/images/kobee-studio-light.png" alt="Kobee Studio's Connector Overlay tool, with settings on the left and a preview of a four-pin connector label" width="1000">
+  </picture>
 </p>
 
-The repository includes the [editable KiCad showcase board](examples/showcase/)
-used for this render, with labels, symbols, component callouts, component
-arrays, connector overlays, machine-readable codes and multilayer artwork.
+Kobee Studio opens from KiCad's PCB Editor. Pick what you want to make, watch the preview as you change it, then place it on the board. To change it later, select the artwork and open Kobee Studio again.
 
----
+The current stable release is [1.6.0](https://github.com/mrcpuddington/kobeestudio/releases/tag/v1.6.0). KiCad's own catalogue currently offers 1.4.1.
 
-## Why?
+## What's new in 1.6.0
 
-I’m building Kobee Studio because I like making boards and want their labels, symbols and small visual details to be easier to make and revise.
+- **A new look** in light and dark. Each tool shows its main settings first and keeps the rest in sections you can open.
+- **Labels keep clear of their text.** Outlines, tabs, flags and tall labels no longer cut into the lettering.
+- **Better connector labels.** There are more pin spacings to choose from, small spacings work straight away, and openings clear large pads.
+- **Safer updates.** Updated artwork keeps its position, rotation and lock state on the board, and callouts stay over their part.
+- **Clearer messages** for missing characters, empty project values, invalid templates and damaged backups.
+- **Many Windows, macOS and Linux fixes**, including freezes, launch problems and blurry text on Windows.
 
-It started as a fork of **[KiBuzzard](https://github.com/gregdavill/KiBuzzard)** by Greg Davill. That text-to-label workflow was a useful starting point; I kept building around connector legends, component callouts, machine-readable marks and reusable artwork. KiBuzzard deserves the credit for the foundation.
+The [changelog](CHANGELOG.md) has the full list.
 
-If you found this while looking for a KiBuzzard alternative, the [practical comparison](https://kobee.com.au/tutorials/kobee-studio-kibuzzard-comparison) explains the shared roots, differences and migration checks. A simple label workflow may already be enough for your boards.
+## What you can make
 
-## What’s new in 1.5.20
+<p align="center">
+  <img src="examples/showcase/renders/kobee-studio-showcase.png" alt="A board showing Kobee Studio labels, symbols, part labels, connector names and codes" width="900">
+</p>
 
-- System-font activation and searchable Google Fonts, face previews, offline reuse and missing-font repair.
-- Reusable SVG graphics, PNG tracing, transforms and personal/project libraries.
-- More connector pitches, component presets and nine placement anchors.
-- Independent underline/overline controls and optional subscript/superscript text formatting.
-- Project-variable templates, Project Data fields and revision checkpoints with explicit KiCad synchronization.
-- Styled designators and scoped board cleanup tools, with selection and undo checks.
-- Preview, geometry, placement and dialog-lifecycle hardening.
+This is the [example board](examples/showcase/), which you can open in KiCad.
 
-See the [release notes](docs/releases/1.5.20-notes.md) for compatibility and validation details and the [illustrated manual](https://kobee.com.au/tutorials/kobee-studio-docs) for workflows.
+| Tool | What it makes |
+| --- | --- |
+| [Labels](https://kobee.com.au/tutorials/kobee-studio-labels-and-artwork) | Text with or without a shape around it, filled or outlined, with an optional symbol or subtitle |
+| [Connector Overlay](https://kobee.com.au/tutorials/kobee-studio-header-overlays) | A name for every pin, lined up with a single-row connector |
+| [Component Callout and Array](https://kobee.com.au/tutorials/kobee-studio-component-callouts-and-arrays) | A label with a gap for the part it describes, or a set for a row of parts |
+| Variables | Labels that use your KiCad project's values, such as the revision |
+| Imported Graphic | Your own SVG, or a PNG traced into shapes |
+| [QR Code and Barcode](https://kobee.com.au/tutorials/kobee-studio-qr-codes-and-barcodes) | QR codes and Code 128 barcodes |
+| Designators and Cleanup | Styled reference designators, and removal of unwanted silkscreen |
+| Project Data | Project details and revision history that you can use in labels |
 
-## Core artwork tools
+Artwork can go on the silkscreen, copper or solder mask, on the front or back. It is placed as its own footprint made of normal KiCad shapes, separate from your electrical parts.
 
-| Capability                    | What it does                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Parametric labels             | Filled, inverted and outline labels with flexible shapes, padding, borders, mixed ends and underlines. |
-| Icons and quick labels        | Searchable PCB-safe symbols and reusable labels, usable standalone, beside text or inside a label.     |
-| Custom SVG uploads            | Add your own icons and symbol variants, with project-only or personal library scope.                   |
-| Library visibility            | Hide or show bundled symbols and quick labels so the picker stays focused on your workflow.            |
-| Saved profiles                | Save, recall, delete and set defaults for tool settings across future artwork sessions.                |
-| Millimetres and mils          | Switch measurement display units while keeping artwork geometry consistent internally.                 |
-| Header overlays               | Pin labels for single-row 2.54 mm headers, with clearances, openings and editable layout.              |
-| Component callouts and arrays | Frame packages, switches and LED arrays, or repeat callouts in editable rows and columns.              |
-| QR codes and barcodes         | Generate fabrication-minded QR and Code 128 artwork with optional readable text.                       |
-| Layer control                 | Generate artwork on front/back silkscreen, copper and solder-mask layers.                              |
+### Labels
 
-Artwork tools generate ordinary, editable KiCad footprints separate from electrical components. Board Tools can alter native reference visibility or silkscreen. Review their scope before applying them.
+<img src="examples/showcase/renders/kobee-studio-showcase_labels.png" alt="Label shapes and custom ends" width="800">
 
-Need a hand? The [complete manual](https://kobee.com.au/tutorials/kobee-studio-docs) covers installation, artwork tools, settings and troubleshooting. The released app’s **Need help?** button also opens its documentation hub.
+- Shapes: rectangle, rounded rectangle, circle, pill, pointer, flag, tab, chamfer, hexagon, skewed, or no shape at all.
+- Set each end of a label separately, along with padding, border and corner radius.
+- Add lines above or below the text, a subtitle, or subscript and superscript.
+- Choose which of nine points on the label sits at the placement position.
 
-## Features
+### Symbols and quick labels
 
-Kobee Studio keeps the workflow inside PCB Editor while producing ordinary,
-editable KiCad footprints.
+<img src="examples/showcase/renders/kobee-studio-showcase_icons.png" alt="Built-in symbols and ready-made labels" width="800">
 
-### Output layers
+Built-in symbols cover power, ground, polarity, battery, warning, input, output, reset, test points and more. Use one on its own, beside text or inside a label. Quick labels give you common names such as GND, +3V3, SDA and RESET in one step.
 
-Generate artwork on:
+You can add your own SVG symbols and quick labels, and hide the built-in ones you don't use. See [symbols and libraries](https://kobee.com.au/tutorials/kobee-studio-symbols-and-libraries).
 
-- Front Silkscreen, Bottom Silkscreen, Front Copper, Bottom Copper, Front Solder Mask, Bottom Solder Mask
+### Connector names
 
-## Header Overlays
+<img src="examples/showcase/renders/kobee-studio-showcase_pinHeaders.png" alt="Pin names beside single-row connectors" width="800">
 
-<img
-    src="examples/showcase/renders/kobee-studio-showcase_pinHeaders.png"
-    alt="Kobee Studio feature showcase pinHeaders board"
-    width="900">
+- Common pin spacings up to 7.62 mm, or enter your own from 0.5 to 20 mm.
+- Select a connector first and Kobee Studio fills in its net names, spacing and direction.
+- Choose one opening for the plug, or one per pin, and mark pin 1.
 
-Generate configurable connector overlays in seconds.
+Dual-row connectors aren't supported yet.
 
-Connector Overlay supports single-row connectors with standard and custom pitches.
+### Labels around parts
 
-Features: Automatic pin labels, Configurable plug clearance, optional openings
+<img src="examples/showcase/renders/kobee-studio-showcase_components.png" alt="Labels around LEDs, a chip and a push button" width="800">
 
----
+Start from a common part size, such as 0603, SOIC-8 or a 6 mm push button, or enter your own and save it. For a bank of LEDs or switches, Component Array repeats the gap and label at the spacing you set.
 
-## Parametric Labels
+### QR codes and barcodes
 
-<img
-    src="examples/showcase/renders/kobee-studio-showcase_labels.png"
-    alt="Kobee Studio feature showcase labels board"
-    width="900">
+<img src="examples/showcase/renders/kobee-studio-showcase_QR.png" alt="QR codes with and without frames, and a Code 128 barcode" width="800">
 
-Generate labels with configurable containers. Supported shapes include:
+QR codes can be plain, framed, or framed with a footer such as **SCAN ME**. Kobee Studio keeps the clear space around a QR code and sets minimum sizes for both types. You can add readable text underneath.
 
-- Rounded rectangles, Pills, Flags, Tabs, Pointers, Chamfers, Hexagons
+### Board tools
 
-Every label supports:
+**Designators** turns KiCad's reference text into styled labels. **Cleanup** removes designators or silkscreen from selected parts or the whole board. These tools change existing footprints, so check what is selected before applying them. One Undo reverses the change.
 
-- Fill, Outline, Border width, Padding, Corner radius, Independent end styles and an optional underline
-- Quick insertion of useful special characters, including forward slash and backslash
+### Fonts, settings and project details
 
-Generated artwork remains fully editable inside KiCad.
+- Three fonts are built in. You can also use fonts from your computer, or install Google Fonts and use them offline.
+- Save a [profile](https://kobee.com.au/tutorials/kobee-studio-profiles-and-backups) for any artwork tool and choose which one loads by default.
+- Work in millimetres or mils, and in light or dark.
+- Back up your fonts, symbols, profiles and settings to one file, then restore them on another computer.
+- Store the project name, revision and other details once, and choose when to send them to KiCad.
 
----
+## Install
 
-## Component callouts
+Kobee Studio needs **KiCad 10**. The [install guide](https://kobee.com.au/tutorials/kobee-studio-install) covers each step in more detail.
 
-<img
-    src="examples/showcase/renders/kobee-studio-showcase_components.png"
-    alt="Kobee Studio feature showcase components board"
-    width="900">
+### On Linux, do this first
 
-Component callouts create a clear label around a real component without changing its electrical footprint. Start with a common passive, LED or tactile-switch envelope, or enter custom dimensions when the package is unusual. Kobee Studio keeps a configurable safe zone around the part, then places the label and optional symbol on the chosen side.
+Ubuntu and Debian need two system packages before KiCad can start Kobee Studio:
 
-For repeated parts, **Component Array** extends the same idea into a vertical stack or horizontal row, with editable pitch and one label per component. It is useful for LED banks, status indicators and other repeated board features that need to stay easy to identify.
+```bash
+sudo apt install python3-venv python3-wxgtk4.0
+```
 
----
+Without `python3-venv`, KiCad shows no Kobee Studio button and gives no message.
 
-## PCB Icons
+<details>
+<summary>Already installed Kobee Studio without these packages?</summary>
 
-<img
-    src="examples/showcase/renders/kobee-studio-showcase_icons.png"
-    alt="Kobee Studio feature showcase icons board"
-    width="900">
+Reinstalling is not enough, because KiCad keeps the incomplete environment it made. Close KiCad, delete that environment, then open KiCad again:
 
-Kobee Studio includes a growing collection of PCB-safe icons, plus a custom SVG
-library for icons and symbol variants that are specific to your own boards.
+```bash
+rm -r ~/.cache/kicad/10.0/python-environments/com.github.mrcpuddington.kobeestudio
+```
 
-Current icons include:
+KiCad needs an internet connection the first time it opens PCB Editor afterwards. The button can take a minute to appear.
 
-- Ground, Power, LED, Battery, Warning, Input, Output, Test Point, Polarity
+If the installation window stops with nothing in its **Details** box, drag it aside. KiCad's question about enabling its API can open behind it. Choose **Yes**.
 
-* Many More
+</details>
 
-Icons can be used standalone, beside text or inside labels. Use **Settings →
-Uploads** to add custom SVG assets, and **Settings → Bundled visibility** to
-hide or restore shipped symbols and quick labels.
+### From a downloaded file
 
----
+This gives you the current stable release, 1.6.0.
 
-## QR Codes and Barcodes
+1. Download [Kobee-Studio-1.6.0-pcm.zip](https://github.com/mrcpuddington/kobeestudio/releases/download/v1.6.0/Kobee-Studio-1.6.0-pcm.zip). Don't unzip it.
+2. In KiCad's main window, open **Plugin and Content Manager** and choose **Install from File…**.
+3. Select the ZIP and choose **Apply Pending Changes** if it is shown.
 
-<img
-    src="examples/showcase/renders/kobee-studio-showcase_QR.png"
-    alt="Kobee Studio feature showcase qr board"
-    width="900">
-Generate machine-readable PCB artwork directly from a payload.
+### From KiCad's catalogue
 
-- QR Codes use automatic error-correction sizing and a protected four-module quiet zone.
-- QR presentation can be plain, placed in a rounded frame, or use a rounded frame with an optional negative footer such as **SCAN ME**. Extra frame spacing is adjustable down to zero without reducing the protected quiet zone.
-- Code 128 uses compact 0.25 mm modules and 4.0 mm bars by default, with guarded minimums of 0.20 mm and 3.0 mm.
-- QR codes and barcodes can show a separate editable line of human-readable text below the generated code. The printed text does not change the encoded payload.
+KiCad reviews each update before listing it, so this version can be older. It is currently 1.4.1.
 
-Small codes should always be checked against the chosen PCB finish, fabricator capabilities and the scanner that will be used.
+1. In KiCad's main window, open **Plugin and Content Manager**.
+2. Select **KiCad official repository** and search for **Kobee Studio**.
+3. Choose **Install**, then **Apply Pending Changes**.
 
----
+### Open it
 
-## Roadmap
+After installing or updating, quit KiCad completely and open it again.
 
-Kobee Studio is growing beyond labels into a complete PCB graphics toolkit.
+Open a saved board in PCB Editor, then choose **Tools → External Plugins → Kobee Studio: Create PCB Artwork**, or use the toolbar button.
 
-I've started to create a more robust **[Roadmap](https://github.com/mrcpuddington/kobeestudio/blob/main/ROADMAP.md)**, which will be updated as the project evolves.
+No button? Wait a minute, then quit KiCad completely, not only PCB Editor, and open it again. If it is still missing, check that **Show Button** is on for **Create PCB Artwork** under **Preferences → Action Plugins**. The manual has more [troubleshooting](https://kobee.com.au/tutorials/kobee-studio-troubleshooting).
 
-## Install Kobee Studio — KiCad 10
+<details>
+<summary>Kobee's own catalogues</summary>
 
-Kobee Studio is a KiCad plugin, not a footprint library.
+You can add these in **Plugin and Content Manager → Manage…**. Check the version offered before installing, because they can be behind the GitHub release.
 
-### Preferred: KiCad's official plugin repository
-
-Kobee Studio is included in the official catalogue. From KiCad's main window, open **Plugin and Content Manager**, select **KiCad official repository**, refresh, find **Kobee Studio**, choose the offered version and **Install**, then **Apply Pending Changes**.
-
-The official version table lists each package's compatibility and channel. Use the GitHub ZIP below for 1.5.20 while KiCad reviews the catalog update.
-
-### Alternative: custom stable catalogue
-
-If you want to use the Kobee-maintained stable stream, add this optional URL through **Manage repositories → Add**, save and refresh:
+Stable:
 
 ```text
 https://raw.githubusercontent.com/mrcpuddington/mrcpuddington-kicad-repository/main/repository.json
 ```
 
-Choose the intended version, then install/update and apply pending changes. Avoid duplicate old manual installations or obsolete catalogue URLs that make it unclear which copy KiCad is loading.
-
-### Alternative: custom testing catalogue
-
-For deliberately selected testing builds, use:
+Testing:
 
 ```text
 https://raw.githubusercontent.com/mrcpuddington/mrcpuddington-kicad-repository/testing/repository.json
 ```
 
-Check the version and release notes actually offered. This is a rolling stream and is separate from the official repository; adding it does not create a package that has not been published yet.
+</details>
 
-### Other option: install the ZIP manually
+### Tested on
 
-Download the [Kobee Studio 1.5.20 PCM ZIP](https://github.com/mrcpuddington/kobeestudio/releases/download/v1.5.20/Kobee-Studio-1.5.20-pcm.zip)
-and select the ZIP directly in KiCad.
+| System | Kobee Studio 1.6.0 with |
+| --- | --- |
+| macOS | KiCad 10.0.5 |
+| Windows 11 | KiCad 10.0.5 |
+| Ubuntu 26.04 | KiCad 10.0.9 |
 
-1. Open KiCad's **Plugin and Content Manager** and choose **Install from File…**.
-2. Select the downloaded ZIP and approve the install.
-3. Apply pending changes if shown, then open a board in PCB Editor and choose **Tools → External Plugins → Kobee Studio: Create PCB Artwork**. The Kobee Studio toolbar button can also be enabled from PCB Editor's **Preferences/Settings → Action Plugins** page.
+## Before you order boards
 
-If the toolbar button does not appear:
+- Check text size, line widths and the Gerbers against what your board maker can print. See [layers and fabrication](https://kobee.com.au/tutorials/kobee-studio-layers-and-fabrication).
+- Scan printed codes at their real size, on the finish you plan to use.
+- On KiCad 10.0.0 to 10.0.6, close the Schematic Editor before applying changes. This avoids a KiCad crash.
 
-1. Fully quit PCB Editor and open it again.
-2. Open PCB Editor's **Preferences/Settings → Action Plugins** page and make sure **Show Button** is enabled for **Create PCB Artwork**.
-3. Use **Refresh Plugins**, then restart PCB Editor.
+## Where it came from
 
-More installation help is available in the [Kobee Studio docs](https://kobee.com.au/tutorials/kobee-studio-docs).
+Kobee Studio started as a fork of [KiBuzzard](https://github.com/gregdavill/KiBuzzard) by Greg Davill. Typing some words and getting a board label was his work, and this plugin is built on it. I kept wanting other things next to it, such as pin names, labels around parts and QR codes, until it became its own project.
 
-### Testing releases
-
-Kobee Studio testing releases are built and published by the release workflow.
-When published, install them from the testing PCM repository or the matching attached release asset;
-there is no local package-build step for testers.
-
-### Platform support
-
-| Platform | KiCad version | Status                                           |
-| -------- | ------------- | ------------------------------------------------ |
-| macOS    | KiCad 10      | 1.5.20 tested in PCB Editor on KiCad 10.0.5       |
-| Windows  | KiCad 10      | 1.4.1 tested in PCB Editor, 1.5.20 visual checks pending |
-| Linux    | KiCad 10      | 1.5.20 CI passed, PCB Editor visual checks pending |
-
----
+If you only need text labels, KiBuzzard may be all you need. The [comparison](https://kobee.com.au/tutorials/kobee-studio-kibuzzard-comparison) explains the differences, and I wrote about [why I started it](https://kobee.com.au/news/i-outgrew-kibuzzard-kobee-studio).
 
 ## Help and contributing
 
-For installation help, tutorials and practical Kobee Studio guides, visit the [Kobee Studio docs](https://kobee.com.au/tutorials/kobee-studio-docs).
+Start with the [manual](https://kobee.com.au/tutorials/kobee-studio-docs). If something is wrong, [report an issue](https://github.com/mrcpuddington/kobeestudio/issues) with a screenshot and your KiCad version.
 
-Bug reports, ideas and pull requests are always welcome through GitHub. If you build something cool with Kobee Studio, I'd genuinely love to see it.
+Fixes, ideas and example boards are welcome. The [contributing guide](https://kobee.com.au/tutorials/kobee-studio-contributing) explains how to help, and the [roadmap](ROADMAP.md) lists ideas for later.
 
-## Contributors
+### Contributors
 
-- **[Lucas Pfennig (@mrred2k)](https://github.com/mrred2k)** diagnosed why artwork
-  updates were rejected on Windows with KiCad 10.0.6, contributed the fix that
-  informed the replacement check, and verified that one Undo restored the
-  original artwork. [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
+- **[Lucas Pfennig (@mrred2k)](https://github.com/mrred2k)** found why artwork updates were rejected on Windows with KiCad 10.0.6, contributed the fix and tested Undo. [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
+- **[@omrfrkmll](https://github.com/omrfrkmll)** fixed launching on Linux and moved its saved window state to the standard folder. [PR #39](https://github.com/mrcpuddington/kobeestudio/pull/39)
 
----
+### Thanks
 
-## Acknowledgements
+Thanks to Greg Davill for KiBuzzard, SparkFun for the original Buzzard, and the contributors to Interactive HTML BOM, FontTools and svg2mod.
 
-Kobee Studio builds upon the work of some fantastic open-source projects.
+## Licence
 
-Special thanks to:
-
-- **Greg Davill** for creating **[KiBuzzard](https://github.com/gregdavill/KiBuzzard)**.
-- **SparkFun** for the original **Buzzard** project.
-- The **Interactive HTML BOM** contributors.
-- The **FontTools** contributors.
-- The **svg2mod** contributors.
-
-Without their work, Kobee Studio wouldn't exist.
-
----
-
-## License
-
-Kobee Studio is distributed under GPL-2.0-only (GNU GPL version 2 only), a GPL-compatible open-source licence suitable for KiCad Python-plugin distribution. It incorporates MIT-licensed KiBuzzard material and retains Greg Davill’s original copyright and MIT permission notice alongside all other third-party notices.
-
-See [LICENCE](LICENCE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete notices.
+Kobee Studio is licensed under GPL-2.0-only. It includes MIT-licensed work from KiBuzzard and keeps Greg Davill's copyright and permission notice. See [LICENCE](LICENCE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

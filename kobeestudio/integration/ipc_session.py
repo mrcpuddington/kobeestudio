@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
@@ -19,8 +20,14 @@ class IpcUnavailableError(RuntimeError):
 
 
 def unique_client_name(base_name: str = "Kobee Studio", process_id: int | None = None) -> str:
-    """Return an IPC identity that cannot inherit another process's commit."""
-    return "{} ({})".format(base_name, os.getpid() if process_id is None else process_id)
+    """Return an IPC identity that cannot inherit another process's commit.
+
+    KiCad keeps a commit open under the client's name after an interactive
+    move. Windows soon reuses process ids, so an id alone could match that old
+    name, and KiCad would then refuse every change from the new window.
+    """
+    return "{} ({}-{})".format(
+        base_name, os.getpid() if process_id is None else process_id, secrets.token_hex(4))
 
 
 def _ipc_environment(environ: dict[str, str] | None = None) -> tuple[str, str]:
@@ -42,6 +49,8 @@ class IpcSession:
 
     kicad: Any
     board: Any
+    # Edit data of selected artwork from the older plugin, by footprint id.
+    legacy_payloads: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def connect(
@@ -96,17 +105,19 @@ class IpcSession:
         return self.board.get_selection()
 
     def selected_artwork(self):
-        from .ipc_artwork import selected_artwork, selected_legacy_artwork
+        from .ipc_artwork import legacy_payload, selected_artwork, selected_legacy_artwork
 
         selection = self.selected_items()
         current = selected_artwork(selection)
         if current is not None:
             return current
         if len(selection) == 1:
-            return selected_legacy_artwork(
-                selection,
-                self.board.get_selection_as_string(),
-            )
+            exported = self.board.get_selection_as_string()
+            legacy = selected_legacy_artwork(selection, exported)
+            if legacy is not None:
+                # An update needs this to find where the old artwork sat.
+                self.legacy_payloads[legacy[1].id.value] = legacy_payload(exported)
+            return legacy
         return None
 
     def begin_commit(self):
