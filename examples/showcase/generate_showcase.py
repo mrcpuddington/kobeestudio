@@ -664,7 +664,7 @@ def generate():
     add_machine_code(
         board,
         vectorizer,
-        "https://www.coreybusuttil.com",
+        "https://kobee.com.au/studio",
         (136, 61),
         "qr",
         "rounded_caption",

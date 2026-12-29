@@ -1684,11 +1684,13 @@ class SettingsDialog(AsyncDialog):
         info_root.AddSpacer(8)
         build = self.info_page.note("Version {}".format(__version__))
         info_root.Add(build, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
-        help_text = self.info_page.note("Both pages open in your web browser.")
+        help_text = self.info_page.note("These pages open in your web browser.")
         info_root.Add(help_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, PAGE_MARGIN)
         for label, address in (
+            ("Kobee Studio website…", "https://kobee.com.au/studio"),
             ("Help and guides…", "https://kobee.com.au/tutorials/kobee-studio-docs"),
-            ("Report an issue or contribute…", "https://github.com/mrcpuddington/kobeestudio"),
+            ("Report an issue…", "https://github.com/mrcpuddington/kobeestudio/issues"),
+            ("Source code and contributing…", "https://github.com/mrcpuddington/kobeestudio"),
         ):
             button = ThemedActionButton(self.info_page, label, lambda url=address: wx.LaunchDefaultBrowser(url))
             info_root.Add(button, 0, wx.LEFT, PAGE_MARGIN)

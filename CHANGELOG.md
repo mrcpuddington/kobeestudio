@@ -38,6 +38,8 @@
   content at the smallest size.
 - The README and the Plugin and Content Manager name the packages Ubuntu and Debian
   need first.
+- The About page in Settings links to the Kobee Studio website, the manual, the issue
+  list and the source code.
 - Updating artwork keeps its current board position, rotation and lock state if
   it was changed while Kobee Studio was open. If the original was deleted, Kobee
   Studio now says so and offers to place the design as new artwork.

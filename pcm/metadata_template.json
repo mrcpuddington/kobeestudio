@@ -16,12 +16,12 @@
         "name": "Kobee — Corey Busuttil",
         "contact": {
             "github": "https://github.com/mrcpuddington/kobeestudio",
-            "web": "https://www.kobee.com.au"
+            "web": "https://kobee.com.au"
         }
     },
     "license": "GPL-2.0",
     "resources": {
-        "homepage": "https://kobee.com.au",
+        "homepage": "https://kobee.com.au/studio",
         "documentation": "https://kobee.com.au/tutorials/kobee-studio-docs",
         "repository": "https://github.com/mrcpuddington/kobeestudio",
         "issues": "https://github.com/mrcpuddington/kobeestudio/issues"
