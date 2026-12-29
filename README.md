@@ -208,6 +208,8 @@ rm -r ~/.cache/kicad/10.0/python-environments/com.github.mrcpuddington.kobeestud
 
 KiCad needs an internet connection the first time it opens PCB Editor afterwards. The button can take a minute to appear.
 
+If the installation window stops with nothing in its **Details** box, drag it aside: KiCad's question about enabling its API can open behind it. Choose **Yes**.
+
 ### Preferred: KiCad's official plugin repository
 
 Kobee Studio is included in the official catalogue. From KiCad's main window, open **Plugin and Content Manager**, select **KiCad official repository**, refresh, find **Kobee Studio**, choose the offered version and **Install**, then **Apply Pending Changes**.

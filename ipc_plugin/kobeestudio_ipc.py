@@ -128,7 +128,7 @@ def _ensure_wx():
 
 wx = _ensure_wx()
 
-from kobeestudio.core.data_paths import user_config_root
+from kobeestudio.core.data_paths import copy_older_linux_data, user_config_root
 from kobeestudio.core.legacy_adapter import build_footprint_payload
 from kobeestudio.core.text_geometry import TextGeometry
 from kobeestudio.integration.ipc_artwork import ArtworkMissingError, IpcArtworkPlacement
@@ -234,6 +234,10 @@ def main(startup_action=None) -> int:
         if not singleton.acquire_or_activate():
             _trace("existing Studio window focused")
             return 0
+        try:
+            copy_older_linux_data(config_dir)
+        except OSError as error:
+            print("Could not copy the older saved items: {}".format(error), file=sys.stderr)
         session = IpcSession.connect(client_name=unique_client_name())
         _trace("IPC connected")
         placement = IpcArtworkPlacement(session)

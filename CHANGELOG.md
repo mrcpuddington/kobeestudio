@@ -31,6 +31,9 @@
   is no longer faint, and the window comes back in front of KiCad after a Settings
   change. File windows open in the home folder instead of the plugin's own folder,
   which KiCad deletes on every update.
+- On Linux, profiles, symbols, fonts, presets and settings saved by 1.5.20 or
+  earlier in `~/kobee-studio` are copied to `~/.config/kobee-studio` the first time
+  this version opens.
 - The Designators guidance is readable, and Settings and Convert PNG fit all their
   content at the smallest size.
 - The README and the Plugin and Content Manager name the packages Ubuntu and Debian

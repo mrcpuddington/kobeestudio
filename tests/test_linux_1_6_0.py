@@ -13,6 +13,7 @@ from unittest import mock
 
 import wx
 
+from kobeestudio.core.data_paths import copy_older_linux_data
 from kobeestudio.core.text_geometry import TextGeometry
 from kobeestudio.integration import platform_branding
 from kobeestudio.ui import theme
@@ -58,6 +59,63 @@ class FileWindowTests(unittest.TestCase):
 
     def test_other_systems_keep_their_folder(self):
         self.assertEqual(self._folder_after_start("win32"), "plugin")
+
+
+class OlderDataTests(unittest.TestCase):
+    """Up to 1.5.20 everything was saved in ~/kobee-studio on Linux."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.old = self.home / "kobee-studio"
+        self.new = self.home / ".config" / "kobee-studio"
+        self.new.mkdir(parents=True)
+        self.profile = Path("profiles") / "v1" / "labels" / "items" / "one.json"
+        (self.old / self.profile).parent.mkdir(parents=True)
+        (self.old / self.profile).write_text("profile", encoding="utf-8")
+        (self.old / "preferences.json").write_text("dark", encoding="utf-8")
+        (self.old / "ipc-config.json").write_text("last session", encoding="utf-8")
+
+    def _copy(self, platform="linux"):
+        return copy_older_linux_data(self.new, platform, self.home)
+
+    def test_saved_items_are_still_there_after_the_upgrade(self):
+        (self.new / "kobeestudio-errors.log").write_text("", encoding="utf-8")
+        self.assertTrue(self._copy())
+        self.assertEqual((self.new / self.profile).read_text(encoding="utf-8"), "profile")
+        self.assertEqual((self.new / "preferences.json").read_text(encoding="utf-8"), "dark")
+        self.assertFalse((self.new / "ipc-config.json").exists())
+        self.assertTrue((self.old / self.profile).exists())
+        self.assertEqual([p.name for p in self.new.iterdir() if p.name.startswith(".copy-")], [])
+
+    def test_newer_items_are_never_replaced(self):
+        (self.new / "preferences.json").write_text("light", encoding="utf-8")
+        self.assertFalse(self._copy())
+        self.assertEqual((self.new / "preferences.json").read_text(encoding="utf-8"), "light")
+        self.assertFalse((self.new / "profiles").exists())
+
+    def test_a_reset_does_not_bring_the_older_items_back(self):
+        self._copy()
+        for name in ("profiles", "preferences.json"):
+            target = self.new / name
+            shutil.rmtree(target) if target.is_dir() else target.unlink()
+        self.assertFalse(self._copy())
+        self.assertFalse((self.new / "profiles").exists())
+
+    def test_a_failed_copy_is_tried_again_at_the_next_start(self):
+        with mock.patch("kobeestudio.core.data_paths.shutil.copytree", side_effect=OSError("disk full")):
+            self.assertRaises(OSError, self._copy)
+        self.assertEqual(list(self.new.iterdir()), [])
+        self.assertTrue(self._copy())
+
+    def test_other_folders_and_systems_are_left_alone(self):
+        self.assertFalse(self._copy("win32"))
+        self.assertFalse(self._copy("darwin"))
+        shutil.rmtree(self.old)
+        (self.old / ".git").mkdir(parents=True)
+        self.assertFalse(self._copy())
+        self.assertEqual([p.name for p in self.old.iterdir()], [".git"])
 
 
 class WindowFocusTests(unittest.TestCase):
