@@ -113,7 +113,7 @@ See the [release notes](docs/releases/1.6.0-notes.md) and
   language metadata, while retaining diagnostics for incorrect offsets.
 - Allow artwork edits on Windows with KiCad 10.0.6 when KiCad removes duplicate
   or redundant collinear polygon vertices. Keep the original if the replacement
-  geometry changes. Thanks to Lucas Pfennig (@mrred2k) for diagnosing the failure,
+  geometry changes. Thanks to @mrred2k for diagnosing the failure,
   contributing the fix and testing Undo on Windows.
   [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
 - Windows: opening Settings a second time no longer freezes Kobee Studio.
