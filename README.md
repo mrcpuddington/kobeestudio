@@ -209,7 +209,7 @@ Fixes, ideas and example boards are welcome. The [contributing guide](https://ko
 
 ### Contributors
 
-- **[Lucas Pfennig (@mrred2k)](https://github.com/mrred2k)** found why artwork updates were rejected on Windows with KiCad 10.0.6, contributed the fix and tested Undo. [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
+- **[@mrred2k](https://github.com/mrred2k)** found why artwork updates were rejected on Windows with KiCad 10.0.6, contributed the fix and tested Undo. [PR #36](https://github.com/mrcpuddington/kobeestudio/pull/36)
 - **[@omrfrkmll](https://github.com/omrfrkmll)** fixed launching on Linux and moved its saved window state to the standard folder. [PR #39](https://github.com/mrcpuddington/kobeestudio/pull/39)
 
 ### Thanks
